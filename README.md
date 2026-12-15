@@ -31,7 +31,7 @@ travel inside the package, and the same two texts ride in `data/`.
 
 ## Build, check and play
 
-The pinned SDK (`0b14f8a`) is fetched into `.horizon/sdk/` by any
+The pinned SDK (`7ec3f5b`) is fetched into `.horizon/sdk/` by any
 `cargo horizon-mod` command; it is never packed.
 
 ```sh
@@ -39,7 +39,7 @@ ports/tools/build-slot.sh run --job bp --port ports/botanypots --step test -- \
     bash -c 'cd ports/botanypots && CARGO_INCREMENTAL=0 cargo test --offline'
 rm -f Cargo.lock && cargo horizon-mod build          # -> target/horizon-mod/botanypots.hmod
 cargo horizon-mod check botanypots.hmod              # the package check
-cargo horizon-mod fits botanypots.hmod --build 0b14f8a
+cargo horizon-mod fits botanypots.hmod --build 7ec3f5b46c2cd06bff377e8080bffef3e7edff19
 ```
 
 The in-game leg builds a game carrying this package with the launcher and runs

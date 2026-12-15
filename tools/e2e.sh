@@ -17,8 +17,9 @@
 #      the growth resets;
 #   8. an empty-hand click on the reset pot harvests nothing;
 #   8b. `/botanypots info` is operator-only: a LAN guest at permission level 0 is
-#      refused while level-0 commands (`/help`, `/list`) still answer that same
-#      guest, and the world's owner still reads the pot (the review finding).
+#      refused while level-0 commands (`/help`, a `/msg` to the owner) still
+#      answer that same guest, the owner's `/list` names the guest, and the
+#      world's owner still reads the pot (the review finding).
 #      `op`/`deop` are NOT used: they are dedicated-server commands and an
 #      integrated server refuses both (commands/profiles.rs:16-23).
 #
@@ -65,7 +66,7 @@ PORT=$CLONE/ports/botanypots
 # speak the same protocol as GAME, so point CTL at a horizon-ctl built from the
 # game's own build when one is published for it. The game is the launcher build
 # carrying this package.
-CTL=${CTL:-$CLONE/ports/_shared/bin/horizon-1d63e0a5/horizon-ctl}
+CTL=${CTL:-$CLONE/ports/_shared/bin/horizon-11cd443/horizon-ctl}
 GAME=${GAME:-$PORT/target/horizon-cargo/fast/horizon-client}
 CONTROL_GAME=${CONTROL_GAME:-}
 RES=${RES:-${HORIZON_RES:-/home/adlf/Desktop/horizon/.local/horizon-client/26.3}}
@@ -637,12 +638,24 @@ for _ in $(seq 1 60); do
 done
 [ "$JOINED" = true ] || fail "the guest never joined the LAN world"
 # Half one of the differential: the guest's command path is alive at level 0.
-# `/help` prints the usages a level-0 player may run, and `/list` is a server
-# reply (the guest's own name in it). Without these lines a refusal of
-# `/botanypots info` could mean "guests cannot run commands at all".
+# `/help` prints the usages a level-0 player may run. `/list` used to be the
+# second proof, but at pin 7ec3f5b the engine deliberately refuses it to a
+# non-operator guest when guest commands are off (`lan open 0`): the LAN
+# guest-command gate answers `command.unknown.command` instead of the player
+# list (`game/network/lan_actions/commands.rs`, the `list` shortcut). A local
+# 120x1s probe never got a `players online` reply from the guest while `/help`
+# answered at poll 2, so that leg is a pin-behaviour change, not timing, and
+# no poll bound can fix it. The replacement is stronger than `/list` was: the
+# guest whispers a token to the owner — a level-0 server command naming both
+# players — and both the guest's echo and the owner's receipt must carry it.
+# The owner's own `/list` keeps the player-list assertion on the operator
+# side, where the pin allows it. Every poll below is poll-until with a 120x1s
+# bound (the guest-ready budget, matching the joined/loaded predicate above)
+# over the last 12 lines, so a slow lavapipe tick cannot flake a command that
+# does answer; each still fails if nothing answers within the bound.
 gctl command "/help" >/dev/null
 HELP_REPLY=""
-for _ in $(seq 1 20); do
+for _ in $(seq 1 120); do
     HELP_REPLY=$(gctl messages 12 | jq -r '.chat[]' 2>/dev/null | grep -m1 '^/' || true)
     [ -n "$HELP_REPLY" ] && break
     sleep 1
@@ -650,22 +663,43 @@ done
 echo "  the level-0 guest runs /help: ${HELP_REPLY:-<none>}"
 [ -n "$HELP_REPLY" ] \
     || fail "the level-0 guest cannot run /help, so a refusal below would prove nothing"
-gctl command "/list" >/dev/null
+OWNER_NAME=$(gctl status 2>/dev/null | jq -r '[.server.players[] | select(. != "Guest")] | first // ""')
+[ -n "$OWNER_NAME" ] \
+    || fail "cannot name the owner from the guest's player list, so the /msg proof would prove nothing"
+MSG_TOKEN=botanyguestpoll
+gctl command "/msg $OWNER_NAME $MSG_TOKEN" >/dev/null
+MSG_REPLY=""
+for _ in $(seq 1 120); do
+    MSG_REPLY=$(gctl messages 12 | jq -r '.chat[]' 2>/dev/null | grep -m1 -F "You whisper to $OWNER_NAME: $MSG_TOKEN" || true)
+    [ -n "$MSG_REPLY" ] && break
+    sleep 1
+done
+echo "  the level-0 guest runs /msg: ${MSG_REPLY:-<none>}"
+[ -n "$MSG_REPLY" ] || fail "the level-0 guest cannot run /msg either"
+OWNER_MSG=""
+for _ in $(seq 1 120); do
+    OWNER_MSG=$(ctl messages 12 | jq -r '.chat[]' 2>/dev/null | grep -m1 -F "Guest whispers to you: $MSG_TOKEN" || true)
+    [ -n "$OWNER_MSG" ] && break
+    sleep 1
+done
+echo "  the owner receives the guest's /msg: ${OWNER_MSG:-<none>}"
+[ -n "$OWNER_MSG" ] || fail "the owner's window never received the guest's /msg"
+ctl chat "/list" >/dev/null
 LIST_REPLY=""
-for _ in $(seq 1 20); do
-    LIST_REPLY=$(gctl messages 6 | jq -r '.chat[]' 2>/dev/null | grep -m1 'players online' || true)
+for _ in $(seq 1 120); do
+    LIST_REPLY=$(ctl messages 12 | jq -r '.chat[]' 2>/dev/null | grep -m1 'players online: .*Guest' || true)
     [ -n "$LIST_REPLY" ] && break
     sleep 1
 done
-echo "  the level-0 guest runs /list: ${LIST_REPLY:-<none>}"
-[ -n "$LIST_REPLY" ] || fail "the level-0 guest cannot run /list either"
+echo "  the owner runs /list: ${LIST_REPLY:-<none>}"
+[ -n "$LIST_REPLY" ] || fail "the owner cannot run /list (the guest is not listed either)"
 # Half two: the same guest asks for the level-2 usage and is refused, with no
 # readout in its window. If the command were still level 0 this assertion fails;
-# if guest commands were off, the two lines above fail first.
+# if guest commands were off, the level-0 proofs above fail first.
 gctl command "/botanypots info $X1 $Y $Z1" >/dev/null
 GUEST_WINDOW=""
-for _ in $(seq 1 20); do
-    GUEST_WINDOW=$(gctl messages 4 | jq -r '.chat[]' 2>/dev/null || true)
+for _ in $(seq 1 120); do
+    GUEST_WINDOW=$(gctl messages 12 | jq -r '.chat[]' 2>/dev/null || true)
     grep -qiE 'unknown or incomplete command|permission|incorrect argument' <<<"$GUEST_WINDOW" && break
     sleep 1
 done
@@ -880,4 +914,4 @@ if [ "$SELFTEST" = basic ]; then
     exit 1
 fi
 
-echo "PASS: the basic pot grows soil+seed crops on its own tick (not a random tick), a wrong soil or a non-crop seed does not grow, bone meal forces growth, and a click harvests the mature crop's loot and resets; the hopper pot crafts from hopper + pot, places, joins #botanypots:botany_pots, opens its fifteen slots, harvests itself into the twelve storage slots, exports them into the container below, pops an overflow instead of destroying it, and the basic pot does not self-harvest; /botanypots info is operator-only: a level-0 LAN guest is refused while /help and /list still answer that same guest, and the world's owner still reads the pot"
+echo "PASS: the basic pot grows soil+seed crops on its own tick (not a random tick), a wrong soil or a non-crop seed does not grow, bone meal forces growth, and a click harvests the mature crop's loot and resets; the hopper pot crafts from hopper + pot, places, joins #botanypots:botany_pots, opens its fifteen slots, harvests itself into the twelve storage slots, exports them into the container below, pops an overflow instead of destroying it, and the basic pot does not self-harvest; /botanypots info is operator-only: a level-0 LAN guest is refused while /help and a /msg to the owner still answer that same guest, the owner's /list names the guest, and the world's owner still reads the pot"

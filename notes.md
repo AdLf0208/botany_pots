@@ -740,7 +740,7 @@ unknown id: give refused, setblock left 'minecraft:air'
 | block/item tags `#botanypots:botany_pots` | **tested** — `execute if block … #botanypots:botany_pots`, stone control outside |
 | soil tags (`#botanypots:soil/dirt`, …) | **tested** — growth in dirt, sand refused (slice 1) |
 | growth rule, soil modifier, bone meal, yield rolls | **tested** — phases 3–7 + unit tests |
-| `/botanypots info` readout and its operator gate | **tested** — every readout in the scenario; phase 8b (a level-0 LAN guest is refused, `/help` and `/list` answer that same guest, the world's owner reads the pot) |
+| `/botanypots info` readout and its operator gate | **tested** — every readout in the scenario; phase 8b (a level-0 LAN guest is refused, `/help` and a `/msg` to the owner answer that same guest at pin `7ec3f5b`, the owner's `/list` names the guest, the world's owner reads the pot; see *Guest-poll repair* below) |
 | the other 181 pot variants (colours, materials) | **not ported** — later slices; only `terracotta_*` are registered |
 | waxed pots | **not ported** — no ticking/rendering mode |
 | the tool slot's effects (damage, enchantments, growth/yield modifiers) | **not ported** — the slot exists in the hopper menu and holds an item, but changes nothing |
@@ -1009,3 +1009,226 @@ count: compared with the copy the launcher compiled into the game, the delivered
 > Nightly `EXIT:1`, and both `SELFTEST` legs `EXIT:1`.
 
 Skills: superpowers/using-superpowers,systematic-debugging,test-driven-development,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Guest-poll repair (2026-12-15) — harness only, package unchanged
+
+Tier G hosted run 49446108749 failed the guest leg (`the level-0 guest runs /list: <none>` /
+`FAIL: the level-0 guest cannot run /list either`, EXIT:1) after every earlier phase passed.
+This slice localized it before touching anything (evidence
+`../_shared/evidence/botanypots/guestpoll/gate-localize.log`, `gate-probe.log`).
+
+### Gate verdict: neither timing nor a product defect — a pin behaviour change
+
+A local probe on the current `src/` bytes (released launcher 0.2.110, scratch rig below)
+mirrored the harness guest setup exactly (`lan open 0`, headless guest `Guest`, joined/loaded
+predicate) and then polled for 120×1s on both routes:
+
+```
+PROBE joined=true at poll 2 (2s)
+PROBE help hit=2/120 line=/trigger <objective> [add|set]
+PROBE list-cmd hit=none/120 line=<none>
+PROBE list-chat hit=none/120 line=<none>
+```
+
+The guest window shows the engine answering `Unknown or incomplete command` for `/list`.
+At pin `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` that is deliberate: the LAN guest-command
+gate (`crates/horizon-client/src/game/network/lan_actions/commands.rs:42-97`) refuses
+`/list` to a non-operator guest when guest commands are off, answering
+`command.unknown.command` instead of the player list (operators keep `/list`). With
+`lan open 0` the guest's permission is 0 (`crates/horizon-client/src/lan/hub.rs:1859-1867`,
+`default_permission`). Botany Pots registers exactly one command,
+`Command::op("botanypots info …", INFO_LEVEL=2)` (`src/lib.rs:66`, `src/pot.rs:55`), so no
+product code can answer, block or delay a vanilla `/list`. The old assumption (guest `/list`
+answers at level 0, true at `0b14f8a` on 2026-11-21) is simply invalid at this pin: no poll
+bound fixes it. This is intended engine behaviour, recorded here as a harness/pin note, not
+an upstream defect fixed in the port.
+
+### Fix (harness layer, `tools/e2e.sh` phase 8b only)
+
+- Every guest poll is now poll-until with a stated **120×1s bound** over the last 12 lines
+  (the same budget as the guest-ready predicate `server.joined && server.loaded`, polled
+  60×2s and unchanged), replacing the 20×1s / window-6 waits.
+- The guest `/list` leg is replaced by a guest **`/msg` token proof**: the guest whispers
+  `botanyguestpoll` to the owner (owner named from the guest's `server.players`), and both
+  the guest echo (`You whisper to <owner>: botanyguestpoll`) and the owner's receipt
+  (`Guest whispers to you: botanyguestpoll`) must appear within the bound.
+- The **owner's `/list`** keeps the player-list assertion on the operator side:
+  `players online: … Guest` must appear in the owner's window.
+- The `/botanypots info` refusal poll keeps its exact assertion (refusal text present, no
+  `growth=`/pot id in the window), widened to the same bound/window.
+
+Assertion strength is not weakened: the original `/list` leg proved a level-0 guest command
+executes server-side and names the guest. The `/msg` leg proves the same property strictly
+further (execution, guest identity, delivery to the owner are all parsed replies), `/help`
+still proves the level-0 command path, and the `/list` reply is still asserted — from the
+owner, the only source the pin allows it to. Each leg still fails if nothing answers within
+its bound.
+
+### Local proof rig (disclosed)
+
+The delivered package is frozen at pin `0b14f8a…` and `launcher-game.sh` judges packages
+against campaign pin `7ec3f5b…`, so the proof game was built from a scratch copy whose only
+change is the manifest `horizon` line flipped to `7ec3f5b46c2cd06bff377e8080bffef3e7edff19`
+(the same flip the hosted test branch made); `src/{lib,pot,runtime}.rs` are byte-identical
+(sha256 `5d146e6f…`, `4619e874…`, `d457bfaa…`, `cmp` clean). Every game leg used the
+**released launcher 0.2.110** (`HORIZON_LAUNCHER_OVERRIDE` unset; native build
+`native-7ec3f5b-bc5ce55fb3e1`, `botanypots 0.2.2`, BUILD_EXIT:0). No screenshot was taken:
+the harness has zero `screenshot` calls (parsed-state only, as hosted).
+
+| Leg | Verdict | Evidence |
+|---|---|---|
+| default run 1 | **PASS + EXIT:0** | `../_shared/evidence/botanypots-e2e/e2e-guestpoll1.log` |
+| default run 2 (first attempt) | **FAIL + EXIT:1, named flake** — phase 14 overflow read `wheat 0, ground 0, seeds 0` after the harvest tick reset growth 655→7 with sticks intact; identical bytes passed in runs 1/2b/3 (the intermittent harvest-roll vanish already recorded 2026-11-21) | `guestpoll/e2e-guestpoll2-flake-overflow.log` |
+| default run 2b + run 3 | **PASS + EXIT:0 twice consecutively** on identical final bytes | `e2e-guestpoll2.log`, `e2e-guestpoll3.log` |
+| `SELFTEST=1` | **FAIL + EXIT:1** — `FAIL: SELFTEST: the hopper pot's storage holds 1 wheat (the check is alive)` | `e2e-guestpoll-selftest.log` |
+
+Guest leg, run 3 (exact parsed lines; run 1 identical modulo player name/port):
+
+```
+the level-0 guest runs /help: /trigger <objective> [add|set]
+the level-0 guest runs /msg: You whisper to Player64208: botanyguestpoll
+the owner receives the guest's /msg: Guest whispers to you: botanyguestpoll
+the owner runs /list: There are 2 of a max of 8 players online: Player64208, Guest
+as a level-0 guest: botanypots info 20 102 0<--[HERE] Unknown or incomplete command. …
+```
+
+One earlier run-1 attempt failed on a bug in this fix itself (`grep -m1F` — "invalid max
+count" ×120, kept as `guestpoll/e2e-guestpoll1-grepbug.log`); fixed to `grep -m1 -F` and
+rerun. No assertion changed for it.
+
+### Ladder and package (final bytes)
+
+Standard pipeline (`../_shared/evidence/botanypots-pipeline/20261215-055240/`, queue
+5/5 running + 13 waiting, compiles forwarded): **unit 27 passed, clippy `-D warnings`,
+fmt — all PASS remote**. `build×2` at the frozen manifest pin is **blocked by the dead SDK
+channel**: forwarded and scoped-local both fail `…/sdk-0b14f8a…/SHA256SUMS: status code 404`
+(`guestpoll/ladder-pipeline.log`, build-localbase logs ×2 incl. in-tree-cache signature
+mismatch); never a code verdict. `cargo horizon-mod check` on the delivered package PASS
+forwarded (`guestpoll/checkfits-forwarded.log`: 0.2.2, 62,403 B); `fits` at the exact pin
+blocked by the same 404 (FITS_EXIT:2). `verify-sdk-package.py botanypots` **1/1, exit 0**
+(its fits line reads the older `sdk-fits.log`; the fresh fits attempt above is the 404).
+
+**Package unchanged (harness-only proof):** before and after, `botanypots.hmod` is
+**62,403 B, sha256 `f76388afda5f28434323247b9e95d237de925de741cc806f6d8a78839e7f23f9`**,
+0.2.2 @ `0b14f8acfd97fa2c750e42795249dcc981178ca4`, 48 entries, `tools/` not packed (0
+entries) — the fix cannot change its bytes. No version bump (evidence-only slice);
+nothing published. Gates on final logs: `check-e2e-logs.py botanypots --strict` exit 0
+(6 ok), `botanypots-e2e --strict` exit 0 (8 ok), `check-skills.py --notes ports/botanypots`
+PASS. `check-slice.py --strict` reads INCOMPLETE (manifest pin + repin evidence dir) by
+design here — the frozen-pin recut is a separate slice, not this harness fix.
+
+Skills: superpowers/using-superpowers,systematic-debugging,test-driven-development,verification-before-completion; BeautifulRust/none (no Rust change)
+
+### Next slice
+
+Tier G botanypots re-probe on the existing `test/github-actions-botanypots` branch once the
+fixed harness reaches the author repo: hosted `tools/e2e.sh` must print the guest `/msg`
+lines above and finish PASS + EXIT:0, with `SELFTEST=1` FAIL + EXIT:1. The recut of the
+package itself to pin `7ec3f5b…` (manifest flip + version bump + rebuild, unblocking
+`build`/`fits` at a live SDK channel) is its own slice before any new version publishes.
+
+## Recut to pin 7ec3f5b (0.2.3, 2026-12-15)
+
+The package recut the guest-poll slice sequenced. Evidence:
+`../_shared/evidence/botanypots/repin-7ec3f5b/` (`gate-recut.log` written before any flip).
+
+### Repin audit verdicts (measured, logged first)
+
+- **Uses census:** the frozen `.hmod` `uses.json` (386 entries: capability 2, handle 93,
+  hook 34, macro 2, method 45, part 5, trait 28, type 177) is present-identical at
+  `0b14f8a`, `11cd443` **and** `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` — 0 missing,
+  0 hash-changed at every hop. Per-surface verdict: hooks, handles, types, traits,
+  functions, macros, parts, capabilities all present-identical at the new pin.
+- **Breaking subset: none touched.** `grep` over `src/` for entity_inside, living_breathe,
+  server_list_ping, Block.scaffolding_collision, Block.attachment_direction,
+  GeneralEntityCategory, SceneBlock.light, SpecialModelPart.item_transform, PoseOp.Rotate,
+  DatapackValue/DatapackFieldKind: **0 hits**; no `Block::new`/`Block{` literal either
+  (blocks are declared by carried content JSON). No `blocked(<symbol>)`.
+- **Registry main** (GitLab API, project 89912220): `owners = ["AdLf0208"]`,
+  `kind = "native-mod"` (our entry — an **Update**), versions 0.2.2 (sha256
+  `f76388af…23f9`, the frozen bytes) and 0.2.0. Bump target **0.2.3 unused**.
+
+### Flip and adaptations
+
+`ports/tools/repin-port.sh --apply --bump patch`: `horizon-mod.toml` version 0.2.2 → 0.2.3
+and `[native] horizon` `0b14f8ac…` → `7ec3f5b46c…` (sha256 `94b28cb2…` → `e116fc6d…`),
+`.horizon/sdk` restaged at `7ec3f5b`. Plus, recorded: `Cargo.toml` version 0.2.2 → 0.2.3
+(`e81b020b…` → `85fe2d5c…`) and the two stale pin lines in `README.md` (`0b14f8a` →
+`7ec3f5b`, full hash on the fits line). **Zero `src/` adaptations** — runtime carry-over:
+`src/lib.rs` `5d146e6f…`, `src/pot.rs` `4619e874…`, `src/runtime.rs` `d457bfaa…`
+byte-identical before/after. The guest-poll harness fix survives verbatim:
+`tools/e2e.sh` sha256 `074384224b…` identical before and after the flip (diff-check).
+
+### Package before/after
+
+| | version | pin | size | sha256 |
+|---|---|---|---|---|
+| frozen | 0.2.2 | `0b14f8a…` | 62,403 B | `f76388afda5f28434323247b9e95d237de925de741cc806f6d8a78839e7f23f9` |
+| recut | **0.2.3** | `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` | **62,518 B** | **`df7ee8b49f744122cb70a3f00b8c82e373fe89dad19eecb7614fb5cf76c9abb8`** |
+
+48 entries. Rebuild ×2 byte-identical (`cmp` clean, `repin-7ec3f5b/build-local-x2.log`).
+Placement recorded honestly: the pipeline build legs pass on the synced port but the tool
+writes `target/horizon-mod/`, which is never pulled back, so the pipeline compared the
+synced frozen root file; the ×2 rebuild that lands the new root bytes was run scoped-local
+in a slot (forwarded build exit 0 far-side first), then check/fits forwarded on the new
+root bytes. `cargo horizon-mod check`: `botanypots 0.2.3 (native-mod, format
+native-1/7ec3f5b…/e59da90…, for 26.3)`, 62,518 B, `df7ee8b4…`, CHECK_EXIT:0; `fits`:
+`7ec3f5b made for`, FITS_EXIT:0 (full hash). Ladder (pipeline
+`../_shared/evidence/botanypots-pipeline/20261215-092219/`, queue 5/5 + 12 waiting,
+forwarded): **unit 27 passed, clippy `-D warnings`, fmt PASS remote**;
+`verify-sdk-package.py` **1/1, exit 0** on the new bytes after the root copy.
+
+### In-game proof on the new bytes (full existing scenario, coverage unchanged re-proven)
+
+Forwarded e2e attempt first (exact default leg): `EXPORT_BUILD_EXIT:7` — far-side Nightly
+is not `7ec3f5b` (known gap, `repin-7ec3f5b/e2e-forwarded-attempt.log`), licensing the
+scoped-local legs. Every local leg used the **released launcher 0.2.110** primary
+(`HORIZON_LAUNCHER_OVERRIDE` unset; native build BUILD_EXIT:0, `botanypots 0.2.3`).
+No screenshot taken (harness still has zero screenshot calls; parsed-state only).
+
+| Leg | Verdict | Evidence |
+|---|---|---|
+| default (1st attempt) | FAIL + EXIT:1 **named flake** — phase-14 overflow `wheat 0, ground 0, seeds 0` after growth reset 1133→29, sticks 12/12 (same intermittent harvest vanish as guestpoll run 2) | `repin-7ec3f5b/e2e-default-flake-overflow.log` |
+| default (identical-bytes rerun) | **PASS + EXIT:0** — every leg incl. phase 8b guestpoll form (120×1s poll-until, guest `/msg` token echo + owner receipt, owner `/list` naming Guest, refusal preserved) parsed exact | `../_shared/evidence/botanypots-e2e/e2e-recut-default.log` |
+| `SELFTEST=1` | **FAIL + EXIT:1** — `FAIL: SELFTEST: the hopper pot's storage holds 1 wheat (the check is alive)` | `e2e-recut-selftest.log` |
+| `GAME=` unmodded control | **FAIL + EXIT:1** — `FAIL: cannot give botanypots:terracotta_botany_pot` (control leg inside the default run also passed: ids unknown, no command reply) | `e2e-recut-control.log` |
+
+Guest leg on the new bytes (default rerun, exact):
+
+```
+the level-0 guest runs /help: /trigger <objective> [add|set]
+the level-0 guest runs /msg: You whisper to Player10654: botanyguestpoll
+the owner receives the guest's /msg: Guest whispers to you: botanyguestpoll
+the owner runs /list: There are 2 of a max of 8 players online: Player10654, Guest
+as a level-0 guest: botanypots info 20 102 0<--[HERE] Unknown or incomplete command. …
+```
+
+The guest leg did not flake, so no second consecutive default green was required for it.
+Coverage is unchanged and re-proven by the same scenario (every family row above was
+exercised by the legs in the gate log).
+
+### Changelog for the resubmission (0.2.3, supersedes 0.2.2)
+
+> 0.2.3 — Rebuilt for the current Horizon pin. The package moves from the retired
+> 0b14f8a pin to Horizon 7ec3f5b (mixins unchanged, game 26.3) and the version is
+> bumped because the package bytes change. Behaviour is unchanged: the same pot,
+> hopper pot, growth rule, bone meal, harvest, menus and operator-only readout,
+> with no source changes. The published source now also carries the corrected
+> in-game test harness for the level-0 LAN guest leg, which at this pin proves
+> the guest command path with a whisper to the owner (the engine refuses the
+> player list command to a non-operator guest while guest commands are off).
+> Package: 48 entries, 62518 bytes, sha256 df7ee8b4 (full hash in the version
+> record). Check and fits pass at the full pin hash, 27 tests, clippy clean,
+> and the full in-game scenario passes with its control and selftest legs
+> failing as required.
+
+Skills: superpowers/using-superpowers,writing-plans,systematic-debugging,test-driven-development,verification-before-completion; BeautifulRust/rust-best-practices (loaded; no src change, ladder only)
+
+### Next slice
+
+Tier G botanypots re-probe — trigger is **this publish**: once the orchestrator
+publishes 0.2.3, the fixed harness in `tools/` reaches the author repo main, and the
+existing `test/github-actions-botanypots` branch (package-build route proven in run
+49446108749) can be refreshed and re-probed. Assertion: hosted `tools/e2e.sh` prints
+the guest `/msg` lines above and finishes PASS + EXIT:0 on lavapipe, with
+`SELFTEST=1` FAIL + EXIT:1. Nothing else in this port waits on the recut.

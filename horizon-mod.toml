@@ -14,7 +14,7 @@
 # (ARCHITECTURE.md §8); publishable under LGPL-2.1 with this complete source.
 id = "botanypots"
 name = "Botany Pots"
-version = "0.2.2"
+version = "0.2.3"
 description = """A port of Botany Pots for Horizon: the terracotta botany pot — two player-only slots
 (soil and seed), a growth tick that advances while the crop's soil tag accepts the pot's soil, bone
 meal up to twenty ticks below ready, a harvest that rolls the mature crop's own loot table, and the
@@ -34,5 +34,5 @@ capabilities = ["registries"]
 
 [native]
 game = "26.3"
-horizon = "0b14f8acfd97fa2c750e42795249dcc981178ca4"
+horizon = "7ec3f5b46c2cd06bff377e8080bffef3e7edff19"
 mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"
