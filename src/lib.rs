@@ -4,7 +4,7 @@
 //! declarations, models, textures, blockstates, lang, loot tables, recipes, tags
 //! and the soil tags) is `assets/` and `data/` here, and the behaviour is the one
 //! `impl Hooks` below. The rules themselves live in [`runtime`] (the compiled
-//! four-crop table, growth, bone meal, yield rolls and the hopper insert rule);
+//! five-crop table, growth, bone meal, yield rolls and the hopper insert rule);
 //! [`pot`] is the glue.
 //!
 //! What the retired bundle expressed as nine injected helpers is here three
@@ -33,10 +33,19 @@ struct Mod;
 
 #[mod_api::horizon_mod]
 impl Hooks for Mod {
-    /// Declare both pots: the basic pot with two player-only slots, and the
-    /// hopper pot with fifteen (soil, seed, an inert tool slot and twelve storage
-    /// slots whose bottom face a hopper may take from), each with its own menu,
-    /// plus the click Part that harvests a basic pot and fertilises both.
+    /// Declare the pots: the basic pot with two player-only slots, the hopper pot
+    /// with fifteen (soil, seed, an inert tool slot and twelve storage slots whose
+    /// bottom face a hopper may take from), the sixteen coloured, glazed and
+    /// concrete basic pots and the twelve brick basic pots, each with its menu,
+    /// and the sixteen glazed, the
+    /// sixteen concrete hopper pots, the sixteen coloured terracotta hopper pots
+    /// and the twelve brick hopper pots, each with the hopper container, the
+    /// sixteen
+    /// concrete waxed pots with the basic container, the sixteen coloured
+    /// terracotta waxed pots with the basic container, the sixteen glazed
+    /// terracotta waxed pots with the basic container and the twelve brick waxed
+    /// pots with the basic container, plus the
+    /// click Part that harvests a basic pot and fertilises all of them.
     ///
     /// The retired bundle answered the `block_entity`, `block_entity_ticks`,
     /// `block_entity_container`, `screen` and `right_click_block` hooks with five
@@ -47,9 +56,45 @@ impl Hooks for Mod {
         let block = registrar.block_key(pot::POT);
         registrar.block_container(&block, pot::container());
         registrar.block_part(block, pot::PotClick);
+        registrar.block_part(block, pot::PotSignal);
         let hopper = registrar.block_key(pot::HOPPER_POT);
         registrar.block_container(&hopper, pot::hopper_container());
         registrar.block_part(hopper, pot::PotClick);
+        registrar.block_part(hopper, pot::PotSignal);
+        let waxed = registrar.block_key(pot::WAXED_POT);
+        registrar.block_container(&waxed, pot::container());
+        registrar.block_part(waxed, pot::PotClick);
+        registrar.block_part(waxed, pot::PotSignal);
+        for pot in pot::coloured_pots()
+            .chain(pot::glazed_pots())
+            .chain(pot::concrete_pots())
+            .chain(pot::brick_pots())
+        {
+            let block = registrar.block_key(&pot);
+            registrar.block_container(&block, pot::container());
+            registrar.block_part(block, pot::PotClick);
+            registrar.block_part(block, pot::PotSignal);
+        }
+        for pot in pot::glazed_hopper_pots()
+            .chain(pot::concrete_hopper_pots())
+            .chain(pot::coloured_hopper_pots())
+            .chain(pot::brick_hopper_pots())
+        {
+            let block = registrar.block_key(&pot);
+            registrar.block_container(&block, pot::hopper_container());
+            registrar.block_part(block, pot::PotClick);
+            registrar.block_part(block, pot::PotSignal);
+        }
+        for pot in pot::concrete_waxed_pots()
+            .chain(pot::coloured_waxed_pots())
+            .chain(pot::glazed_waxed_pots())
+            .chain(pot::brick_waxed_pots())
+        {
+            let block = registrar.block_key(&pot);
+            registrar.block_container(&block, pot::container());
+            registrar.block_part(block, pot::PotClick);
+            registrar.block_part(block, pot::PotSignal);
+        }
         let kind = pot::declare(registrar);
         if let Err(error) = registrar.block_entity_part(&kind, pot::PotEntity) {
             context.refuse(&error.to_string());
@@ -96,6 +141,15 @@ impl Hooks for Mod {
         };
         let _ = host.commands().feedback(Text::literal(line));
         Flow::Cancel
+    }
+
+    /// A world opened or closed: the comparator mirror belongs to that world.
+    fn world_lifecycle(
+        &self,
+        _host: &mut dyn ServerHost,
+        _event: &mut mod_api::WorldLifecycleEvent<'_>,
+    ) {
+        pot::clear_signal_cache();
     }
 }
 

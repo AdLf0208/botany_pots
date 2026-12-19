@@ -14,15 +14,26 @@
 # (ARCHITECTURE.md §8); publishable under LGPL-2.1 with this complete source.
 id = "botanypots"
 name = "Botany Pots"
-version = "0.2.3"
+version = "0.2.20"
 description = """A port of Botany Pots for Horizon: the terracotta botany pot — two player-only slots
 (soil and seed), a growth tick that advances while the crop's soil tag accepts the pot's soil, bone
 meal up to twenty ticks below ready, a harvest that rolls the mature crop's own loot table, and the
-pot's two-slot menu and growth readout — plus the terracotta hopper botany pot: fifteen slots, a crop
-that harvests itself into twelve storage slots and pushes them into the container below. Four vanilla
-crops (wheat, carrots, potatoes, beetroots) are compiled in; the other 181 pot variants, waxed pots,
-the tool slot's effects, the comparator, the crop renderer and the modded crop/soil registries are not
-ported yet."""
+pot's two-slot menu and growth readout, and the jar's six pot-interaction recipes (a hoe tills dirt to
+farmland and coarse or rooted dirt to dirt, a shovel flattens the dirt family to a dirt path, and a
+lava bucket turns a water-bucket soil to stone, a water bucket a lava-bucket soil to obsidian) —
+plus the terracotta hopper botany pot: fifteen slots, a crop
+that harvests itself into twelve storage slots and pushes them into the container below. Five vanilla
+crops (wheat, carrots, potatoes, beetroots, and nether wart on the soul-sand tag) are compiled in,
+and the terracotta waxed botany pot —
+the pot that never grows, is never fertilised and never harvests, and the sixteen coloured
+terracotta basic pots, the sixteen glazed terracotta basic pots, the sixteen concrete
+basic pots and the sixteen glazed terracotta hopper pots and the sixteen concrete
+hopper pots, the sixteen concrete waxed pots, the sixteen coloured terracotta
+hopper pots, the sixteen coloured terracotta waxed pots, the sixteen glazed
+terracotta waxed pots, the twelve brick basic pots, the twelve brick hopper
+pots and the twelve brick waxed pots. All 183 pot variants of the jar are
+registered; the comparator output tracks each pot's growth; the crop renderer
+and the modded crop/soil registries are not ported yet."""
 authors = ["Darkhax", "AdLf0208"]
 # The content API: exact and checked. This package ships carried content beside its
 # code, so the capability is a real claim; it is also the one value the schema has.

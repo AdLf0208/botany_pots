@@ -16,6 +16,9 @@ const POT_SUFFIX: &str = "_botany_pot";
 /// The suffix a hopper pot's id ends with (`botanypots:terracotta_hopper_botany_pot`).
 const HOPPER_POT_SUFFIX: &str = "_hopper_botany_pot";
 
+/// The suffix a waxed pot's id ends with (`botanypots:terracotta_waxed_botany_pot`).
+const WAXED_POT_SUFFIX: &str = "_waxed_botany_pot";
+
 /// A basic pot's slots: soil then seed (`AbstractBotanyPotBlockEntity`).
 pub const BASIC_SLOT_COUNT: usize = 2;
 
@@ -26,7 +29,7 @@ pub const SLOT_COUNT: usize = 15;
 pub const SOIL_SLOT: usize = 0;
 /// The seed slot, in both pots.
 pub const SEED_SLOT: usize = 1;
-/// The harvest-tool slot: a hopper pot only, and inert in this slice.
+/// The harvest-tool slot: a hopper pot only.
 pub const TOOL_SLOT: usize = 2;
 /// The first storage slot: a hopper pot's twelve output slots.
 pub const STORAGE_FIRST: usize = 3;
@@ -46,6 +49,9 @@ pub const DEFAULT_SOIL_TAG: &str = "botanypots:soil/dirt";
 
 /// `minecraft:farmland`'s growth modifier in the jar's own soil data.
 pub const FARMLAND_GROWTH_MODIFIER: f32 = 0.10;
+
+/// `Gameplay.efficiency_growth_modifier`: growth added per efficiency level.
+pub const EFFICIENCY_GROWTH_MODIFIER: f32 = 0.05;
 
 /// `bone_meal.json`'s ranged growth (`min`..=`max`).
 pub const BONE_MEAL_MIN: u32 = 400;
@@ -80,7 +86,7 @@ pub struct Crop {
 
 /// The vanilla crops the jar's own `data/botanypots/recipe/minecraft/crop/`
 /// files define, with each one's seed and harvest state.
-pub const CROPS: [Crop; 4] = [
+pub const CROPS: [Crop; 5] = [
     Crop {
         seed: "minecraft:wheat_seeds",
         block: "minecraft:wheat",
@@ -121,12 +127,32 @@ pub const CROPS: [Crop; 4] = [
         base_yield: 1.0,
         yield_scale: 1.0,
     },
+    // nether_wart.json: the soul-sand tag (soul sand and soul soil are carried
+    // in it), no grow_time override, so BasicCrop's 1200-tick default.
+    Crop {
+        seed: "minecraft:nether_wart",
+        block: "minecraft:nether_wart",
+        produce: "minecraft:nether_wart",
+        mature_age: 3,
+        grow_time: DEFAULT_GROW_TIME,
+        soil_tag: "botanypots:soil/soul_sand",
+        base_yield: 1.0,
+        yield_scale: 1.0,
+    },
 ];
 
 /// Whether `block` is a botany pot of this mod.
 #[must_use]
 pub fn is_pot(block: &str) -> bool {
     block.starts_with("botanypots:") && block.ends_with(POT_SUFFIX)
+}
+
+/// Whether `block` is a waxed pot: the pot that never grows, is never
+/// fertilised and never harvests (`PotType.WAXED` — "Does not tick or have
+/// any other logic", its `useItemOn` is skipped entirely).
+#[must_use]
+pub fn is_waxed_pot(block: &str) -> bool {
+    block.starts_with("botanypots:") && block.ends_with(WAXED_POT_SUFFIX)
 }
 
 /// Whether `block` is a hopper pot: the pot that harvests on its own tick and
@@ -153,6 +179,149 @@ pub fn soil_growth_modifier(soil: &str) -> f32 {
     }
 }
 
+/// How a pot-interaction recipe names the held item or a soil: one item id or
+/// an item tag (`Ingredient`'s two shapes in the jar's own data).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ingredient {
+    /// One exact item id.
+    Item(&'static str),
+    /// An item tag (`#minecraft:hoes`), matched by the game's merged tag.
+    Tag(&'static str),
+}
+
+impl Ingredient {
+    /// Whether `id` is this ingredient: equal for an item, and in the tag for a
+    /// tag (`in_tag` answers the game's membership test for the same item).
+    #[must_use]
+    pub fn accepts(self, id: &str, in_tag: &dyn Fn(&str) -> bool) -> bool {
+        match self {
+            Self::Item(want) => id == want,
+            Self::Tag(tag) => in_tag(tag),
+        }
+    }
+}
+
+/// What a pot interaction does to the held stack (`damage_held` first,
+/// `consume_held` otherwise, as the jar's codec defaults them).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeldUse {
+    /// `damage_held`, the default: one durability, as `hurtAndBreak(1)`.
+    Damage,
+    /// `consume_held`: one item leaves the hand.
+    Consume,
+    /// Neither flag: the held stack is untouched.
+    Keep,
+}
+
+/// One carried pot interaction (`BasicPotInteraction`): the held item used on
+/// a pot whose soil is one of `soils` replaces that soil with `new_soil`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PotInteraction {
+    /// `held_item`.
+    pub held: Ingredient,
+    /// `soil_item`: one ingredient or a list of them.
+    pub soils: &'static [Ingredient],
+    /// `new_soil`'s item id.
+    pub new_soil: &'static str,
+    /// `extra_drops`' compiled item ids (the jar's rooted-dirt table drops one
+    /// hanging roots).
+    pub extra_drops: &'static [&'static str],
+    /// What the interaction does to the held stack.
+    pub held_use: HeldUse,
+}
+
+/// The six interaction recipes the jar's own data files define, in the jar's
+/// file order (no two rules can match one held item and soil together, so the
+/// order decides nothing).
+pub const POT_INTERACTIONS: [PotInteraction; 6] = [
+    // flatten_dirt_path.json
+    PotInteraction {
+        held: Ingredient::Tag("minecraft:shovels"),
+        soils: &[
+            Ingredient::Item("minecraft:grass_block"),
+            Ingredient::Item("minecraft:dirt"),
+            Ingredient::Item("minecraft:podzol"),
+            Ingredient::Item("minecraft:coarse_dirt"),
+            Ingredient::Item("minecraft:mycelium"),
+            Ingredient::Item("minecraft:rooted_dirt"),
+        ],
+        new_soil: "minecraft:dirt_path",
+        extra_drops: &[],
+        held_use: HeldUse::Damage,
+    },
+    // lava_to_obsidian.json
+    PotInteraction {
+        held: Ingredient::Item("minecraft:water_bucket"),
+        soils: &[Ingredient::Item("minecraft:lava_bucket")],
+        new_soil: "minecraft:obsidian",
+        extra_drops: &[],
+        held_use: HeldUse::Damage,
+    },
+    // till_coarse_dirt.json
+    PotInteraction {
+        held: Ingredient::Tag("minecraft:hoes"),
+        soils: &[Ingredient::Item("minecraft:coarse_dirt")],
+        new_soil: "minecraft:dirt",
+        extra_drops: &[],
+        held_use: HeldUse::Damage,
+    },
+    // till_farmland.json
+    PotInteraction {
+        held: Ingredient::Tag("minecraft:hoes"),
+        soils: &[Ingredient::Item("minecraft:dirt")],
+        new_soil: "minecraft:farmland",
+        extra_drops: &[],
+        held_use: HeldUse::Damage,
+    },
+    // till_rooted_dirt.json: its extra_drops names the jar's loot table, whose
+    // one pool drops one minecraft:hanging_roots
+    PotInteraction {
+        held: Ingredient::Tag("minecraft:hoes"),
+        soils: &[Ingredient::Item("minecraft:rooted_dirt")],
+        new_soil: "minecraft:dirt",
+        extra_drops: &["minecraft:hanging_roots"],
+        held_use: HeldUse::Damage,
+    },
+    // water_to_stone.json
+    PotInteraction {
+        held: Ingredient::Item("minecraft:lava_bucket"),
+        soils: &[Ingredient::Item("minecraft:water_bucket")],
+        new_soil: "minecraft:stone",
+        extra_drops: &[],
+        held_use: HeldUse::Damage,
+    },
+];
+
+impl PotInteraction {
+    /// Whether this rule is `held` used on a pot holding `soil`.
+    fn matches(
+        &self,
+        held: &str,
+        held_in_tag: &dyn Fn(&str) -> bool,
+        soil: &str,
+        soil_in_tag: &dyn Fn(&str) -> bool,
+    ) -> bool {
+        self.held.accepts(held, held_in_tag)
+            && self
+                .soils
+                .iter()
+                .any(|test| test.accepts(soil, soil_in_tag))
+    }
+}
+
+/// The interaction `held` used on a pot holding `soil` matches, if any.
+#[must_use]
+pub fn pot_interaction(
+    held: &str,
+    held_in_tag: &dyn Fn(&str) -> bool,
+    soil: &str,
+    soil_in_tag: &dyn Fn(&str) -> bool,
+) -> Option<&'static PotInteraction> {
+    POT_INTERACTIONS
+        .iter()
+        .find(|rule| rule.matches(held, held_in_tag, soil, soil_in_tag))
+}
+
 /// Ticks a crop needs with `soil_modifier` added to the global 1.0
 /// (`Helpers.getRequiredGrowthTicks`: `floor(cropTime / modifier)`).
 #[must_use]
@@ -160,6 +329,72 @@ pub fn required_growth_ticks(grow_time: u32, soil_modifier: f32) -> u32 {
     let modifier = 1.0 + soil_modifier.max(0.0);
     let ticks = (f64::from(grow_time) / f64::from(modifier)).floor();
     (ticks.max(1.0) as u32).max(1)
+}
+
+/// The growth modifier a harvest tool contributes (`Helpers.efficiencyModifier`):
+/// the highest `increase_pot_growth` enchantment level (`minecraft:efficiency`
+/// upstream) times `efficiency_growth_modifier` (0.05, `Gameplay.java`), plus
+/// the tool stack's `botanypots:growth` attribute value.
+#[must_use]
+pub fn tool_growth_modifier(efficiency_level: u32, growth_attribute: f32) -> f32 {
+    efficiency_level as f32 * EFFICIENCY_GROWTH_MODIFIER + growth_attribute
+}
+
+/// Ticks a crop needs with soil and tool modifiers (`Helpers.getRequiredGrowthTicks`).
+#[must_use]
+pub fn required_growth_ticks_with_tool(
+    grow_time: u32,
+    soil_modifier: f32,
+    tool_modifier: f32,
+) -> u32 {
+    let modifier = 1.0 + soil_modifier.max(0.0) + tool_modifier.max(0.0);
+    let ticks = (f64::from(grow_time) / f64::from(modifier)).floor();
+    (ticks.max(1.0) as u32).max(1)
+}
+
+/// The comparator strength a pot publishes (`BotanyPotBlockEntity.updateComparatorLevel`):
+/// 15 once the crop is ready, otherwise `Mth.ceil(14f * growth / required)`, and 0
+/// while the pot holds no crop (`required == 0`).
+///
+/// The integer ceiling is the same function as upstream's float one:
+/// `ceil(14 * growth / required)`.
+#[must_use]
+pub fn comparator_signal(growth: u32, required: u32, ready: bool) -> i32 {
+    if ready {
+        return 15;
+    }
+    if required == 0 {
+        return 0;
+    }
+    let scaled = 14 * u64::from(growth);
+    let steps = scaled.div_ceil(u64::from(required));
+    i32::try_from(steps).unwrap_or(15).clamp(0, 15)
+}
+
+/// What one self-harvest does to the harvest tool (`hurtAndBreak(1)` guarded by
+/// `damage_harvest_tool` and the `negate_harvest_damage` tag).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolDamage {
+    /// No damage: no tool, or a tool with no durability.
+    Unchanged,
+    /// The tool took one damage: its new damage value.
+    Damaged(u32),
+    /// The tool reached its durability and broke: the slot empties.
+    Broken,
+}
+
+/// One harvest's damage to a tool at `damage` of `max_damage` (0 = undamageable).
+#[must_use]
+pub fn tool_damage_step(damage: u32, max_damage: u32) -> ToolDamage {
+    if max_damage == 0 {
+        return ToolDamage::Unchanged;
+    }
+    let next = damage.saturating_add(1);
+    if next >= max_damage {
+        ToolDamage::Broken
+    } else {
+        ToolDamage::Damaged(next)
+    }
 }
 
 /// The pot's growth counter (`BotanyPotBlockEntity.growthTime`).
@@ -344,6 +579,23 @@ mod tests {
     }
 
     #[test]
+    fn nether_wart_grows_on_the_soul_sand_tag_at_its_default_grow_time() {
+        // nether_wart.json: block minecraft:nether_wart, soil #botanypots:soil/soul_sand,
+        // and no grow_time/yield override (BasicCrop's defaults: 1200 ticks, yield 1).
+        let crop = crop_for_seed("minecraft:nether_wart").expect("the jar's nether_wart crop");
+        assert_eq!(crop.block, "minecraft:nether_wart");
+        assert_eq!(crop.produce, "minecraft:nether_wart");
+        assert_eq!(crop.mature_age, 3, "the nether wart block's age runs 0..=3");
+        assert_eq!(crop.grow_time, DEFAULT_GROW_TIME);
+        assert_eq!(crop.soil_tag, "botanypots:soil/soul_sand");
+        assert_eq!(
+            required_growth_ticks(crop.grow_time, soil_growth_modifier("minecraft:soul_sand")),
+            1200,
+            "soul sand adds no growth modifier, so the default 1200 stands"
+        );
+    }
+
+    #[test]
     fn farmland_is_the_only_soil_with_a_growth_modifier() {
         assert_eq!(soil_growth_modifier("minecraft:farmland"), 0.10);
         assert_eq!(soil_growth_modifier("minecraft:dirt"), 0.0);
@@ -357,6 +609,35 @@ mod tests {
         assert_eq!(required_growth_ticks(100, 0.0), 100);
         // A modifier that would make the division zero still costs one tick.
         assert_eq!(required_growth_ticks(0, 0.0), 1);
+    }
+
+    #[test]
+    fn the_tool_modifier_is_five_points_per_efficiency_level_plus_the_attribute() {
+        // `Gameplay.efficiency_growth_modifier` is 0.05 per level.
+        assert_eq!(tool_growth_modifier(5, 0.0), 0.25);
+        assert_eq!(tool_growth_modifier(1, 0.0), 0.05);
+        assert_eq!(tool_growth_modifier(0, 0.0), 0.0, "no tool, no modifier");
+        assert_eq!(tool_growth_modifier(3, 0.5), 0.65);
+    }
+
+    #[test]
+    fn required_growth_divides_by_soil_and_tool_modifiers_together() {
+        assert_eq!(required_growth_ticks_with_tool(1200, 0.0, 0.0), 1200);
+        assert_eq!(required_growth_ticks_with_tool(1200, 0.0, 0.25), 960);
+        assert_eq!(required_growth_ticks_with_tool(1200, 0.10, 0.25), 888);
+    }
+
+    #[test]
+    fn a_self_harvest_damages_the_tool_once_and_breaks_it_at_its_durability() {
+        assert_eq!(tool_damage_step(0, 250), ToolDamage::Damaged(1));
+        assert_eq!(tool_damage_step(10, 250), ToolDamage::Damaged(11));
+        assert_eq!(tool_damage_step(249, 250), ToolDamage::Broken);
+        assert_eq!(tool_damage_step(250, 250), ToolDamage::Broken);
+        assert_eq!(
+            tool_damage_step(0, 0),
+            ToolDamage::Unchanged,
+            "an undamageable tool takes none"
+        );
     }
 
     #[test]
@@ -449,6 +730,17 @@ mod tests {
     }
 
     #[test]
+    fn the_waxed_predicate_accepts_only_waxed_pots() {
+        assert!(is_waxed_pot("botanypots:terracotta_waxed_botany_pot"));
+        assert!(is_waxed_pot("botanypots:white_terracotta_waxed_botany_pot"));
+        assert!(!is_waxed_pot("botanypots:terracotta_botany_pot"));
+        assert!(!is_waxed_pot("botanypots:terracotta_hopper_botany_pot"));
+        assert!(!is_waxed_pot("othermod:terracotta_waxed_botany_pot"));
+        // A waxed pot is still a pot, so the readout answers on it.
+        assert!(is_pot("botanypots:terracotta_waxed_botany_pot"));
+    }
+
+    #[test]
     fn the_hopper_pot_has_fifteen_slots_and_twelve_of_storage() {
         assert_eq!(BASIC_SLOT_COUNT, 2, "the basic pot's soil and seed");
         assert_eq!(SLOT_COUNT, 15, "upstream's AbstractBotanyPotBlockEntity");
@@ -525,5 +817,81 @@ mod tests {
                 left: 5
             }
         );
+    }
+
+    #[test]
+    fn the_comparator_signal_is_fourteen_steps_of_progress_and_fifteen_when_ready() {
+        // `BotanyPotBlockEntity.updateComparatorLevel`: 15 once ready, else
+        // `Mth.ceil(14f * growth / required)`, and 0 with no crop.
+        assert_eq!(comparator_signal(0, 1200, false), 0);
+        assert_eq!(comparator_signal(1, 1200, false), 1, "ceil(14/1200)");
+        assert_eq!(comparator_signal(600, 1200, false), 7, "exactly half");
+        assert_eq!(
+            comparator_signal(601, 1200, false),
+            8,
+            "just over half rounds up"
+        );
+        assert_eq!(
+            comparator_signal(1200, 1200, false),
+            14,
+            "at required but not flagged ready is still the scaled value"
+        );
+        assert_eq!(
+            comparator_signal(1200, 1200, true),
+            15,
+            "ready is always 15"
+        );
+        assert_eq!(comparator_signal(0, 0, false), 0, "no crop reads 0");
+        assert_eq!(comparator_signal(5000, 1200, false), 15, "clamped to 15");
+    }
+
+    /// The new soil of the interaction `held` on `soil` matches, if any.
+    fn soil_after(
+        held: &str,
+        held_tag: &dyn Fn(&str) -> bool,
+        soil: &str,
+        soil_tag: &dyn Fn(&str) -> bool,
+    ) -> Option<&'static str> {
+        pot_interaction(held, held_tag, soil, soil_tag).map(|rule| rule.new_soil)
+    }
+
+    #[test]
+    fn the_six_carried_pot_interactions_swap_the_soil_they_name() {
+        let hoes = |tag: &str| tag == "minecraft:hoes";
+        let shovels = |tag: &str| tag == "minecraft:shovels";
+        let no_tags = |_: &str| false;
+        let hoe = "minecraft:wooden_hoe";
+        let shovel = "minecraft:iron_shovel";
+        let dirt = "minecraft:dirt";
+        let path = "minecraft:dirt_path";
+        // Hoe: dirt -> farmland, coarse dirt and rooted dirt -> dirt.
+        let tilled = soil_after(hoe, &hoes, dirt, &no_tags);
+        assert_eq!(tilled, Some("minecraft:farmland"));
+        let tilled = soil_after(hoe, &hoes, "minecraft:coarse_dirt", &no_tags);
+        assert_eq!(tilled, Some(dirt));
+        let rooted = pot_interaction(hoe, &hoes, "minecraft:rooted_dirt", &no_tags);
+        assert_eq!(rooted.map(|rule| rule.new_soil), Some(dirt));
+        let extra = rooted.map(|rule| rule.extra_drops);
+        assert_eq!(extra, Some(&["minecraft:hanging_roots"][..]));
+        // Shovel: the dirt-family blocks flatten to a path.
+        let flattened = soil_after(shovel, &shovels, dirt, &no_tags);
+        assert_eq!(flattened, Some(path));
+        let grass = soil_after(shovel, &shovels, "minecraft:grass_block", &no_tags);
+        assert_eq!(grass, Some(path));
+        // Buckets: lava in hand on a water soil makes stone, and the reverse
+        // makes obsidian.
+        let water = "minecraft:water_bucket";
+        let lava = "minecraft:lava_bucket";
+        let stone = soil_after(lava, &no_tags, water, &no_tags);
+        assert_eq!(stone, Some("minecraft:stone"));
+        let obsidian = soil_after(water, &no_tags, lava, &no_tags);
+        assert_eq!(obsidian, Some("minecraft:obsidian"));
+        // Neither a stick nor a mismatched soil does anything.
+        let stick = soil_after("minecraft:stick", &no_tags, dirt, &no_tags);
+        assert_eq!(stick, None);
+        let sand = soil_after(hoe, &hoes, "minecraft:sand", &no_tags);
+        assert_eq!(sand, None);
+        let farmland = soil_after(hoe, &hoes, "minecraft:farmland", &no_tags);
+        assert_eq!(farmland, None);
     }
 }
