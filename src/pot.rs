@@ -10,17 +10,21 @@
 use mod_api::{
     BlockClick, BlockEntityEvent, BlockEntityPart, BlockEntityRef, BlockEntityTickEvent,
     BlockEntityTickReply, BlockEntityTicksEvent, BlockEntityTypeKey, BlockPart, ClientHost,
-    Compound, Direction, Host, HostTransaction, Identifier, InteractionResult, ItemKey, ItemPlace,
-    ItemResource, ItemStack, LevelRef, LevelSide, ModContainer, RandomSource, Registrar, Screen,
-    ScreenDrawEvent, ScreenEvent, ServerHost, Tag, UseItemOnEvent, UseWithoutItemEvent,
+    ComponentId, Compound, Direction, Host, HostTransaction, Identifier, InteractionResult,
+    ItemKey, ItemPlace, ItemResource, ItemStack, LevelRef, LevelSide, ModContainer, RandomSource,
+    Registrar, Screen, ScreenDrawEvent, ScreenEvent, ServerHost, Tag, UseItemOnEvent,
+    UseWithoutItemEvent,
 };
 
 use crate::runtime::{
-    BASIC_SLOT_COUNT, BONE_MEAL_COOLDOWN, BONE_MEAL_MAX, BONE_MEAL_MIN, Crop, Growth, Held,
-    SEED_SLOT, SLOT_COUNT, SOIL_SLOT, STORAGE_FIRST, bone_meal_step, crop_for_seed, is_hopper_pot,
-    is_pot, plan_insert, required_growth_ticks, roll_count, soil_growth_modifier, storage_slots,
-    total_yield,
+    BASIC_SLOT_COUNT, BONE_MEAL_COOLDOWN, BONE_MEAL_MAX, BONE_MEAL_MIN, Crop, GameplayConfig,
+    Growth, Held, SEED_SLOT, SLOT_COUNT, SOIL_SLOT, STORAGE_FIRST, TOOL_SLOT, ToolDamage,
+    bone_meal_step, crop_for_seed, harvest_table, harvest_tool_damage, is_hopper_pot, is_pot,
+    is_waxed_pot, parse_config, plan_insert, required_growth_ticks_with, roll_count,
+    soil_growth_modifier, storage_slots, tool_damage_step, tool_growth_modifier_with,
+    tops_up_produce, total_yield,
 };
+use crate::runtime::{HeldUse, PotInteraction, pot_interaction};
 
 /// The one basic pot this port registers.
 pub(crate) const POT: &str = "botanypots:terracotta_botany_pot";
@@ -28,6 +32,354 @@ pub(crate) const POT: &str = "botanypots:terracotta_botany_pot";
 /// The hopper pot: the same pot with twelve storage slots, an auto-harvest and a
 /// downward export.
 pub(crate) const HOPPER_POT: &str = "botanypots:terracotta_hopper_botany_pot";
+
+/// The waxed pot: the basic pot that never grows (`PotType.WAXED`).
+pub(crate) const WAXED_POT: &str = "botanypots:terracotta_waxed_botany_pot";
+
+/// The sixteen coloured terracotta pots' block paths in this mod's namespace,
+/// in the jar's dye order. They are basic pots: the same block entity type, the
+/// same two-slot container and menu, the same growth, bone meal and harvest.
+const COLOURED_POT_PATHS: [&str; 16] = [
+    "white_terracotta_botany_pot",
+    "orange_terracotta_botany_pot",
+    "magenta_terracotta_botany_pot",
+    "light_blue_terracotta_botany_pot",
+    "yellow_terracotta_botany_pot",
+    "lime_terracotta_botany_pot",
+    "pink_terracotta_botany_pot",
+    "gray_terracotta_botany_pot",
+    "light_gray_terracotta_botany_pot",
+    "cyan_terracotta_botany_pot",
+    "purple_terracotta_botany_pot",
+    "blue_terracotta_botany_pot",
+    "brown_terracotta_botany_pot",
+    "green_terracotta_botany_pot",
+    "red_terracotta_botany_pot",
+    "black_terracotta_botany_pot",
+];
+
+/// The coloured pots' full block ids, in the same order.
+pub(crate) fn coloured_pots() -> impl Iterator<Item = String> {
+    COLOURED_POT_PATHS
+        .iter()
+        .map(|path| format!("botanypots:{path}"))
+}
+
+/// The sixteen glazed terracotta pots' block paths in this mod's namespace, in
+/// the jar's dye order. They are basic pots like the coloured ones: the same
+/// block entity type, the same two-slot container and menu, the same growth,
+/// bone meal and harvest.
+const GLAZED_POT_PATHS: [&str; 16] = [
+    "white_glazed_terracotta_botany_pot",
+    "orange_glazed_terracotta_botany_pot",
+    "magenta_glazed_terracotta_botany_pot",
+    "light_blue_glazed_terracotta_botany_pot",
+    "yellow_glazed_terracotta_botany_pot",
+    "lime_glazed_terracotta_botany_pot",
+    "pink_glazed_terracotta_botany_pot",
+    "gray_glazed_terracotta_botany_pot",
+    "light_gray_glazed_terracotta_botany_pot",
+    "cyan_glazed_terracotta_botany_pot",
+    "purple_glazed_terracotta_botany_pot",
+    "blue_glazed_terracotta_botany_pot",
+    "brown_glazed_terracotta_botany_pot",
+    "green_glazed_terracotta_botany_pot",
+    "red_glazed_terracotta_botany_pot",
+    "black_glazed_terracotta_botany_pot",
+];
+
+/// The glazed pots' full block ids, in the same order.
+pub(crate) fn glazed_pots() -> impl Iterator<Item = String> {
+    GLAZED_POT_PATHS
+        .iter()
+        .map(|path| format!("botanypots:{path}"))
+}
+
+/// The sixteen concrete pots' block paths in this mod's namespace, in the jar's
+/// dye order. They are basic pots like the coloured and glazed ones: the same
+/// block entity type, the same two-slot container and menu, the same growth,
+/// bone meal and harvest.
+const CONCRETE_POT_PATHS: [&str; 16] = [
+    "white_concrete_botany_pot",
+    "orange_concrete_botany_pot",
+    "magenta_concrete_botany_pot",
+    "light_blue_concrete_botany_pot",
+    "yellow_concrete_botany_pot",
+    "lime_concrete_botany_pot",
+    "pink_concrete_botany_pot",
+    "gray_concrete_botany_pot",
+    "light_gray_concrete_botany_pot",
+    "cyan_concrete_botany_pot",
+    "purple_concrete_botany_pot",
+    "blue_concrete_botany_pot",
+    "brown_concrete_botany_pot",
+    "green_concrete_botany_pot",
+    "red_concrete_botany_pot",
+    "black_concrete_botany_pot",
+];
+
+/// The concrete pots' full block ids, in the same order.
+pub(crate) fn concrete_pots() -> impl Iterator<Item = String> {
+    CONCRETE_POT_PATHS
+        .iter()
+        .map(|path| format!("botanypots:{path}"))
+}
+
+/// The sixteen glazed terracotta hopper pots' block paths in this mod's
+/// namespace, in the jar's dye order. They are hopper pots like the terracotta
+/// one: the same block entity type, the fifteen-slot container and menu, the
+/// self-harvest into storage and the downward export.
+const GLAZED_HOPPER_PATHS: [&str; 16] = [
+    "white_glazed_terracotta_hopper_botany_pot",
+    "orange_glazed_terracotta_hopper_botany_pot",
+    "magenta_glazed_terracotta_hopper_botany_pot",
+    "light_blue_glazed_terracotta_hopper_botany_pot",
+    "yellow_glazed_terracotta_hopper_botany_pot",
+    "lime_glazed_terracotta_hopper_botany_pot",
+    "pink_glazed_terracotta_hopper_botany_pot",
+    "gray_glazed_terracotta_hopper_botany_pot",
+    "light_gray_glazed_terracotta_hopper_botany_pot",
+    "cyan_glazed_terracotta_hopper_botany_pot",
+    "purple_glazed_terracotta_hopper_botany_pot",
+    "blue_glazed_terracotta_hopper_botany_pot",
+    "brown_glazed_terracotta_hopper_botany_pot",
+    "green_glazed_terracotta_hopper_botany_pot",
+    "red_glazed_terracotta_hopper_botany_pot",
+    "black_glazed_terracotta_hopper_botany_pot",
+];
+
+/// The glazed hopper pots' full block ids, in the same order.
+pub(crate) fn glazed_hopper_pots() -> impl Iterator<Item = String> {
+    GLAZED_HOPPER_PATHS
+        .iter()
+        .map(|path| format!("botanypots:{path}"))
+}
+
+/// The sixteen concrete hopper pots' block paths in this mod's namespace, in
+/// the jar's dye order. They are hopper pots like the glazed and terracotta
+/// ones: the same block entity type, the fifteen-slot container and menu, the
+/// self-harvest into storage and the downward export.
+const CONCRETE_HOPPER_PATHS: [&str; 16] = [
+    "white_concrete_hopper_botany_pot",
+    "orange_concrete_hopper_botany_pot",
+    "magenta_concrete_hopper_botany_pot",
+    "light_blue_concrete_hopper_botany_pot",
+    "yellow_concrete_hopper_botany_pot",
+    "lime_concrete_hopper_botany_pot",
+    "pink_concrete_hopper_botany_pot",
+    "gray_concrete_hopper_botany_pot",
+    "light_gray_concrete_hopper_botany_pot",
+    "cyan_concrete_hopper_botany_pot",
+    "purple_concrete_hopper_botany_pot",
+    "blue_concrete_hopper_botany_pot",
+    "brown_concrete_hopper_botany_pot",
+    "green_concrete_hopper_botany_pot",
+    "red_concrete_hopper_botany_pot",
+    "black_concrete_hopper_botany_pot",
+];
+
+/// The concrete hopper pots' full block ids, in the same order.
+pub(crate) fn concrete_hopper_pots() -> impl Iterator<Item = String> {
+    CONCRETE_HOPPER_PATHS
+        .iter()
+        .map(|path| format!("botanypots:{path}"))
+}
+
+/// The sixteen concrete waxed pots' block paths in this mod's namespace, in the
+/// jar's dye order. They are waxed pots like the terracotta one: the same block
+/// entity type, the same two-slot container and menu, and a tick that never
+/// grows.
+const CONCRETE_WAXED_PATHS: [&str; 16] = [
+    "white_concrete_waxed_botany_pot",
+    "orange_concrete_waxed_botany_pot",
+    "magenta_concrete_waxed_botany_pot",
+    "light_blue_concrete_waxed_botany_pot",
+    "yellow_concrete_waxed_botany_pot",
+    "lime_concrete_waxed_botany_pot",
+    "pink_concrete_waxed_botany_pot",
+    "gray_concrete_waxed_botany_pot",
+    "light_gray_concrete_waxed_botany_pot",
+    "cyan_concrete_waxed_botany_pot",
+    "purple_concrete_waxed_botany_pot",
+    "blue_concrete_waxed_botany_pot",
+    "brown_concrete_waxed_botany_pot",
+    "green_concrete_waxed_botany_pot",
+    "red_concrete_waxed_botany_pot",
+    "black_concrete_waxed_botany_pot",
+];
+
+/// The concrete waxed pots' full block ids, in the same order.
+pub(crate) fn concrete_waxed_pots() -> impl Iterator<Item = String> {
+    CONCRETE_WAXED_PATHS
+        .iter()
+        .map(|path| format!("botanypots:{path}"))
+}
+
+/// The sixteen coloured terracotta hopper pots' block paths in this mod's
+/// namespace, in the jar's dye order. They are hopper pots like the terracotta
+/// one: the same block entity type, the fifteen-slot container and menu, the
+/// self-harvest into storage and the downward export.
+const COLOURED_HOPPER_PATHS: [&str; 16] = [
+    "white_terracotta_hopper_botany_pot",
+    "orange_terracotta_hopper_botany_pot",
+    "magenta_terracotta_hopper_botany_pot",
+    "light_blue_terracotta_hopper_botany_pot",
+    "yellow_terracotta_hopper_botany_pot",
+    "lime_terracotta_hopper_botany_pot",
+    "pink_terracotta_hopper_botany_pot",
+    "gray_terracotta_hopper_botany_pot",
+    "light_gray_terracotta_hopper_botany_pot",
+    "cyan_terracotta_hopper_botany_pot",
+    "purple_terracotta_hopper_botany_pot",
+    "blue_terracotta_hopper_botany_pot",
+    "brown_terracotta_hopper_botany_pot",
+    "green_terracotta_hopper_botany_pot",
+    "red_terracotta_hopper_botany_pot",
+    "black_terracotta_hopper_botany_pot",
+];
+
+/// The coloured hopper pots' full block ids, in the same order.
+pub(crate) fn coloured_hopper_pots() -> impl Iterator<Item = String> {
+    COLOURED_HOPPER_PATHS
+        .iter()
+        .map(|path| format!("botanypots:{path}"))
+}
+
+/// The sixteen coloured terracotta waxed pots' block paths in this mod's
+/// namespace, in the jar's dye order. They are waxed pots like the terracotta
+/// one: the same block entity type, the same two-slot container and menu, and a
+/// tick that never grows.
+const COLOURED_WAXED_PATHS: [&str; 16] = [
+    "white_terracotta_waxed_botany_pot",
+    "orange_terracotta_waxed_botany_pot",
+    "magenta_terracotta_waxed_botany_pot",
+    "light_blue_terracotta_waxed_botany_pot",
+    "yellow_terracotta_waxed_botany_pot",
+    "lime_terracotta_waxed_botany_pot",
+    "pink_terracotta_waxed_botany_pot",
+    "gray_terracotta_waxed_botany_pot",
+    "light_gray_terracotta_waxed_botany_pot",
+    "cyan_terracotta_waxed_botany_pot",
+    "purple_terracotta_waxed_botany_pot",
+    "blue_terracotta_waxed_botany_pot",
+    "brown_terracotta_waxed_botany_pot",
+    "green_terracotta_waxed_botany_pot",
+    "red_terracotta_waxed_botany_pot",
+    "black_terracotta_waxed_botany_pot",
+];
+
+/// The coloured waxed pots' full block ids, in the same order.
+pub(crate) fn coloured_waxed_pots() -> impl Iterator<Item = String> {
+    COLOURED_WAXED_PATHS
+        .iter()
+        .map(|path| format!("botanypots:{path}"))
+}
+
+/// The sixteen glazed terracotta waxed pots' block paths in this mod's
+/// namespace, in the jar's dye order. They are waxed pots like the coloured
+/// terracotta ones: the same block entity type, the same two-slot container and
+/// menu, and a tick that never grows.
+const GLAZED_WAXED_PATHS: [&str; 16] = [
+    "white_glazed_terracotta_waxed_botany_pot",
+    "orange_glazed_terracotta_waxed_botany_pot",
+    "magenta_glazed_terracotta_waxed_botany_pot",
+    "light_blue_glazed_terracotta_waxed_botany_pot",
+    "yellow_glazed_terracotta_waxed_botany_pot",
+    "lime_glazed_terracotta_waxed_botany_pot",
+    "pink_glazed_terracotta_waxed_botany_pot",
+    "gray_glazed_terracotta_waxed_botany_pot",
+    "light_gray_glazed_terracotta_waxed_botany_pot",
+    "cyan_glazed_terracotta_waxed_botany_pot",
+    "purple_glazed_terracotta_waxed_botany_pot",
+    "blue_glazed_terracotta_waxed_botany_pot",
+    "brown_glazed_terracotta_waxed_botany_pot",
+    "green_glazed_terracotta_waxed_botany_pot",
+    "red_glazed_terracotta_waxed_botany_pot",
+    "black_glazed_terracotta_waxed_botany_pot",
+];
+
+/// The glazed waxed pots' full block ids, in the same order.
+pub(crate) fn glazed_waxed_pots() -> impl Iterator<Item = String> {
+    GLAZED_WAXED_PATHS
+        .iter()
+        .map(|path| format!("botanypots:{path}"))
+}
+
+/// The twelve brick basic pots' block paths in this mod's namespace, in the
+/// jar's alphabetical material order. They are basic pots like the coloured,
+/// glazed and concrete ones: the same block entity type, the same two-slot
+/// container and menu, the same growth, bone meal and harvest.
+const BRICK_PATHS: [&str; 12] = [
+    "bricks_botany_pot",
+    "deepslate_bricks_botany_pot",
+    "end_stone_bricks_botany_pot",
+    "mossy_stone_bricks_botany_pot",
+    "mud_bricks_botany_pot",
+    "nether_bricks_botany_pot",
+    "polished_blackstone_bricks_botany_pot",
+    "prismarine_bricks_botany_pot",
+    "quartz_bricks_botany_pot",
+    "red_nether_bricks_botany_pot",
+    "stone_bricks_botany_pot",
+    "tuff_bricks_botany_pot",
+];
+
+/// The brick pots' full block ids, in the same order.
+pub(crate) fn brick_pots() -> impl Iterator<Item = String> {
+    BRICK_PATHS.iter().map(|path| format!("botanypots:{path}"))
+}
+
+/// The twelve brick hopper pots' block paths in this mod's namespace, in the
+/// jar's alphabetical material order. They are hopper pots like the terracotta
+/// one: the same block entity type, the fifteen-slot container and menu, the
+/// self-harvest into storage and the downward export.
+const BRICK_HOPPER_PATHS: [&str; 12] = [
+    "bricks_hopper_botany_pot",
+    "deepslate_bricks_hopper_botany_pot",
+    "end_stone_bricks_hopper_botany_pot",
+    "mossy_stone_bricks_hopper_botany_pot",
+    "mud_bricks_hopper_botany_pot",
+    "nether_bricks_hopper_botany_pot",
+    "polished_blackstone_bricks_hopper_botany_pot",
+    "prismarine_bricks_hopper_botany_pot",
+    "quartz_bricks_hopper_botany_pot",
+    "red_nether_bricks_hopper_botany_pot",
+    "stone_bricks_hopper_botany_pot",
+    "tuff_bricks_hopper_botany_pot",
+];
+
+/// The brick hopper pots' full block ids, in the same order.
+pub(crate) fn brick_hopper_pots() -> impl Iterator<Item = String> {
+    BRICK_HOPPER_PATHS
+        .iter()
+        .map(|path| format!("botanypots:{path}"))
+}
+
+/// The twelve brick waxed pots' block paths in this mod's namespace, in the
+/// jar's alphabetical material order. They are waxed pots like the coloured,
+/// glazed and concrete waxed ones: the same block entity type, the same
+/// two-slot container and menu, a tick that never grows.
+const BRICK_WAXED_PATHS: [&str; 12] = [
+    "bricks_waxed_botany_pot",
+    "deepslate_bricks_waxed_botany_pot",
+    "end_stone_bricks_waxed_botany_pot",
+    "mossy_stone_bricks_waxed_botany_pot",
+    "mud_bricks_waxed_botany_pot",
+    "nether_bricks_waxed_botany_pot",
+    "polished_blackstone_bricks_waxed_botany_pot",
+    "prismarine_bricks_waxed_botany_pot",
+    "quartz_bricks_waxed_botany_pot",
+    "red_nether_bricks_waxed_botany_pot",
+    "stone_bricks_waxed_botany_pot",
+    "tuff_bricks_waxed_botany_pot",
+];
+
+/// The brick waxed pots' full block ids, in the same order.
+pub(crate) fn brick_waxed_pots() -> impl Iterator<Item = String> {
+    BRICK_WAXED_PATHS
+        .iter()
+        .map(|path| format!("botanypots:{path}"))
+}
 
 /// The block entity type's path, in this mod's namespace. Upstream gives every
 /// pot one type (`BotanyPotBlockEntity.TYPE`), and the block decides the mode.
@@ -84,14 +436,30 @@ const DEFAULT_STACK_LIMIT: u32 = 64;
 /// `PotType` decides whether the tick auto-harvests, so one type with both
 /// blocks is the faithful shape.
 pub(crate) fn declare(registrar: &mut dyn Registrar) -> BlockEntityTypeKey {
+    let mut blocks = vec![POT_TYPE, HOPPER_TYPE, WAXED_TYPE];
+    blocks.extend(COLOURED_POT_PATHS);
+    blocks.extend(GLAZED_POT_PATHS);
+    blocks.extend(CONCRETE_POT_PATHS);
+    blocks.extend(GLAZED_HOPPER_PATHS);
+    blocks.extend(CONCRETE_HOPPER_PATHS);
+    blocks.extend(CONCRETE_WAXED_PATHS);
+    blocks.extend(COLOURED_HOPPER_PATHS);
+    blocks.extend(COLOURED_WAXED_PATHS);
+    blocks.extend(GLAZED_WAXED_PATHS);
+    blocks.extend(BRICK_PATHS);
+    blocks.extend(BRICK_HOPPER_PATHS);
+    blocks.extend(BRICK_WAXED_PATHS);
     registrar
         .block_entity_type(POT_TYPE)
-        .blocks(&[POT_TYPE, HOPPER_TYPE])
+        .blocks(&blocks)
         .build()
 }
 
 /// The hopper block's path, in this mod's namespace.
 const HOPPER_TYPE: &str = "terracotta_hopper_botany_pot";
+
+/// The waxed block's path, in this mod's namespace.
+const WAXED_TYPE: &str = "terracotta_waxed_botany_pot";
 
 /// The basic pot's container: two slots nothing reaches — soil 0, seed 1 — and
 /// the pot menu. Upstream refuses every hopper face (`canPlaceItemThroughFace` is
@@ -103,6 +471,8 @@ pub(crate) fn container() -> ModContainer {
         inputs: Vec::new(),
         outputs: Vec::new(),
         menu: Some(MENU.to_owned()),
+        // The faces are fixed to the world: no hopper face reaches the basic
+        // pot anyway (`block_container_facing` is unset).
     }
 }
 
@@ -120,6 +490,8 @@ pub(crate) fn hopper_container() -> ModContainer {
         inputs: Vec::new(),
         outputs: storage,
         menu: Some(HOPPER_MENU.to_owned()),
+        // Only the bottom face is declared, so a turned block changes nothing;
+        // the faces stay fixed to the world (`block_container_facing` unset).
     }
 }
 
@@ -129,7 +501,7 @@ pub(crate) fn menu() -> Screen {
     Screen {
         width: 176.0,
         height: 166.0,
-        slots: vec![Some([80.0, 48.0]), Some([80.0, 22.0])],
+        slots: vec![Some(slot(80.0, 48.0)), Some(slot(80.0, 22.0))],
         inventory_y: 84.0,
         inventory_x: 8.0,
         own_labels: false,
@@ -142,10 +514,14 @@ pub(crate) fn menu() -> Screen {
 /// at (44,22), the harvest-tool slot at (18,35), and the twelve output slots as a
 /// 4 x 3 grid from (80,17).
 pub(crate) fn hopper_menu() -> Screen {
-    let mut slots = vec![Some([44.0, 48.0]), Some([44.0, 22.0]), Some([18.0, 35.0])];
+    let mut slots = vec![
+        Some(slot(44.0, 48.0)),
+        Some(slot(44.0, 22.0)),
+        Some(slot(18.0, 35.0)),
+    ];
     for y in HOPPER_ROWS {
         for x in HOPPER_COLUMNS {
-            slots.push(Some([x, y]));
+            slots.push(Some(slot(x, y)));
         }
     }
     Screen {
@@ -158,6 +534,11 @@ pub(crate) fn hopper_menu() -> Screen {
         own_background: false,
         ..Screen::default()
     }
+}
+
+/// One menu slot: its top-left position.
+fn slot(x: f32, y: f32) -> [f32; 2] {
+    [x, y]
 }
 
 /// The hopper menu's four output columns, at `80 + column * 18`.
@@ -236,6 +617,31 @@ fn int_of(value: u32) -> i32 {
 }
 
 // ---------------------------------------------------------------------------
+// The gameplay config
+// ---------------------------------------------------------------------------
+
+/// The live `botanypots-common.toml` gameplay values, defaulting to the jar's
+/// `Gameplay.java` defaults until `config_loading` hands the file back.
+static CONFIG: std::sync::LazyLock<std::sync::Mutex<GameplayConfig>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(GameplayConfig::default()));
+
+fn lock_config() -> std::sync::MutexGuard<'static, GameplayConfig> {
+    CONFIG
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// `config_loading` / `config_reloading`: adopt the config file's gameplay
+/// values (upstream's `ModConfigEvent.Loading` / `Reloading`).
+pub(crate) fn apply_config_text(text: &str) {
+    *lock_config() = parse_config(text);
+}
+
+fn current_config() -> GameplayConfig {
+    lock_config().clone()
+}
+
+// ---------------------------------------------------------------------------
 // Reading the pot
 // ---------------------------------------------------------------------------
 
@@ -249,17 +655,33 @@ struct Reading {
 }
 
 /// The crop in the seed slot and the soil's growth modifier, as the tick and the
-/// readout both need them.
-fn reading(host: &dyn Host, soil: Option<ItemKey>, seed: Option<ItemKey>, growth: u32) -> Reading {
+/// readout both need them. `tool_modifier` is the harvest tool's contribution
+/// (`Helpers.efficiencyModifier`); the basic pot has no tool slot, so it passes 0.
+fn reading(
+    host: &dyn Host,
+    soil: Option<ItemKey>,
+    seed: Option<ItemKey>,
+    growth: u32,
+    tool_modifier: f32,
+    waxed: bool,
+) -> Reading {
     let seed_id = seed.map(|key| key.id(host));
     let crop = seed_id.as_deref().and_then(crop_for_seed);
     let soil_modifier = soil.map_or(0.0, |key| soil_growth_modifier(&key.id(host)));
+    let config = current_config();
     let required = crop.map_or(0, |crop| {
-        required_growth_ticks(crop.grow_time, soil_modifier)
+        required_growth_ticks_with(
+            config.global_growth_modifier,
+            crop.grow_time,
+            soil_modifier,
+            tool_modifier,
+        )
     });
-    let soil_ok =
-        crop.is_some_and(|crop| soil.is_some_and(|key| item_in_tag(host, key, crop.soil_tag)));
-    let grows = soil_ok && required > 0;
+    let soil_ok = crop.is_some_and(|crop| {
+        soil.is_some_and(|key| crop.soil.accepts(&|tag| item_in_tag(host, key, tag)))
+    });
+    // A waxed pot never grows (`PotType.WAXED` ticks no crop at all).
+    let grows = !waxed && soil_ok && required > 0;
     Reading {
         crop,
         required,
@@ -283,6 +705,93 @@ fn entity_slot_key(host: &dyn Host, entity: &BlockEntityRef, slot: usize) -> Opt
         .map(|stack| stack.item())
 }
 
+/// The block entity's slot `slot` stack itself, if any (the tool slot needs the
+/// stack, not only its item key, for its enchantments and damage).
+fn entity_slot_stack(host: &dyn Host, entity: &BlockEntityRef, slot: usize) -> Option<ItemStack> {
+    let slot = u32::try_from(slot).ok()?;
+    entity.item_slot(host, slot).ok().flatten()
+}
+
+/// A tag's int value, for the level/damage components.
+fn tag_int(tag: &Tag) -> i64 {
+    match tag {
+        Tag::Byte(value) => i64::from(*value),
+        Tag::Short(value) => i64::from(*value),
+        Tag::Int(value) => i64::from(*value),
+        Tag::Long(value) => *value,
+        _ => 0,
+    }
+}
+
+/// The `minecraft:efficiency` level on `stack` (the one enchantment upstream's
+/// `increase_pot_growth` tag names), from its `minecraft:enchantments` component.
+fn efficiency_level(host: &dyn Host, stack: &ItemStack) -> u32 {
+    let id = ComponentId::new("minecraft:enchantments").expect("a namespaced component id");
+    let Some(Tag::Compound(levels)) = ItemResource::of(stack).value(host, &id) else {
+        return 0;
+    };
+    let Tag::String(key) = Tag::String("minecraft:efficiency".into()) else {
+        return 0;
+    };
+    levels
+        .get(&key)
+        .map_or(0, |tag| u32::try_from(tag_int(tag)).unwrap_or(0))
+}
+
+/// The growth modifier the tool stack contributes. The `botanypots:growth`
+/// attribute part is `blocked(botanypots:growth attribute-modifier read on BE
+/// slot stacks)` — upstream only its creative-tab test hoes carry it — so the
+/// attribute term is 0 here; the Efficiency term is the landed subset.
+fn tool_modifier_of(host: &dyn Host, tool: Option<&ItemStack>) -> f32 {
+    let efficiency_modifier = current_config().efficiency_growth_modifier;
+    tool.map_or(0.0, |stack| {
+        tool_growth_modifier_with(efficiency_modifier, efficiency_level(host, stack), 0.0)
+    })
+}
+
+/// The stack's maximum damage, or 0 when it has none (undamageable).
+fn max_damage_of(host: &dyn Host, stack: &ItemStack) -> u32 {
+    let id = ComponentId::new("minecraft:max_damage").expect("a namespaced component id");
+    ItemResource::of(stack)
+        .value(host, &id)
+        .map_or(0, |tag| u32::try_from(tag_int(&tag)).unwrap_or(0))
+}
+
+/// One harvest's damage to the tool in slot 2 (`hurtAndBreak(1)`): the stack is
+/// rewritten with its new damage, or the slot empties when it breaks. The
+/// `negate_harvest_damage` part is `blocked(botanypots:idle_hands enchantment
+/// not registered)`, so no stack can negate yet and the default path applies.
+/// Returns whether the slot changed.
+fn damage_tool(host: &dyn Host, items: &mut [Option<ItemStack>]) -> bool {
+    let Some(slot) = items.get_mut(TOOL_SLOT) else {
+        return false;
+    };
+    let Some(stack) = slot.clone() else {
+        return false;
+    };
+    let config = current_config();
+    match harvest_tool_damage(&config, stack.damage(), max_damage_of(host, &stack)) {
+        ToolDamage::Unchanged => false,
+        ToolDamage::Broken => {
+            *slot = None;
+            true
+        }
+        ToolDamage::Damaged(next) => {
+            let id = ComponentId::new("minecraft:damage").expect("a namespaced component id");
+            let next_int = i32::try_from(next).unwrap_or(i32::MAX);
+            let Some(new_stack) = ItemResource::of(&stack)
+                .with_component(host, &id, Tag::Int(next_int))
+                .ok()
+                .and_then(|resource| resource.to_stack(1))
+            else {
+                return false;
+            };
+            *slot = Some(new_stack);
+            true
+        }
+    }
+}
+
 /// Whether `item` is in the server's merged item tag `tag` (the soil tags are
 /// carried content; unknown tags answer false, as the 0.1.0 helper did).
 fn item_in_tag(host: &dyn Host, item: ItemKey, tag: &str) -> bool {
@@ -301,6 +810,62 @@ fn block_at(host: &dyn Host, level: LevelRef, pos: [i32; 3]) -> String {
         .block(host, pos)
         .map(|block| block.id(host))
         .unwrap_or_default()
+}
+
+// ---------------------------------------------------------------------------
+// Comparator output
+// ---------------------------------------------------------------------------
+
+/// The last comparator strength each pot published, keyed by level id and position.
+///
+/// The pin's `analog_output` hook is given a `&dyn LevelHost`, which cannot
+/// resolve a block entity from a position (only a `Host` can, through
+/// `block_entity(level, pos)`). The pot's own tick therefore mirrors its
+/// strength here and the Part reads the mirror; a tick runs every game tick, so
+/// the value is at most one tick old. A changed value is published with an
+/// `OutputSignal` neighbour update, which is what makes a vanilla comparator
+/// beside the pot re-read it (`Level.updateNeighbourForOutputSignal`).
+type SignalCache = std::collections::HashMap<(String, [i32; 3]), i32>;
+
+static SIGNALS: std::sync::LazyLock<std::sync::Mutex<SignalCache>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(SignalCache::new()));
+
+fn lock_signals() -> std::sync::MutexGuard<'static, SignalCache> {
+    SIGNALS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Drop the mirror when a world opens or closes: the positions belong to that world.
+pub(crate) fn clear_signal_cache() {
+    lock_signals().clear();
+}
+
+/// The strength a comparator reads at `pos` in `dimension`, 0 before the pot ticked.
+fn signal_at(dimension: &str, pos: [i32; 3]) -> i32 {
+    let strength = lock_signals()
+        .get(&(dimension.to_owned(), pos))
+        .copied()
+        .unwrap_or(0);
+    strength.clamp(0, 15)
+}
+
+/// Mirror a pot's strength; true when it changed (the previous value was different).
+fn mirror_signal(dimension: &str, pos: [i32; 3], strength: i32) -> bool {
+    let strength = strength.clamp(0, 15);
+    lock_signals().insert((dimension.to_owned(), pos), strength) != Some(strength)
+}
+
+/// Mirror the pot's strength for its comparator, and wake the comparators beside
+/// it when it changed (`updateComparatorLevel`'s neighbour update).
+fn publish_signal(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], strength: i32) {
+    let dimension = level.dimension().id(&*host).unwrap_or_default();
+    if !mirror_signal(&dimension, pos, strength) {
+        return;
+    }
+    if let Some(state) = level.block_state(&*host, pos) {
+        let _ = level.update_neighbors(host, pos, state, mod_api::NeighbourUpdate::OutputSignal);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -328,22 +893,48 @@ impl BlockPart for PotClick {
         let pos = click.pos;
         let level = host.level(host.dimension())?;
         let block = block_at(&*host, level, pos);
+        // A waxed pot's `useItemOn` is skipped wholesale upstream: no harvest,
+        // no fertilizer — the template's use (the menu) is the whole answer.
+        if is_waxed_pot(&block) {
+            return None;
+        }
         let entity = host.block_entity(level, pos)?;
         let saved = read(&entity.data(&*host)?);
         let soil = entity_slot_key(&*host, &entity, SOIL_SLOT);
         let seed = entity_slot_key(&*host, &entity, SEED_SLOT);
-        let reading = reading(&*host, soil, seed, saved.growth);
+        let tool = entity_slot_stack(&*host, &entity, TOOL_SLOT);
+        let tool_modifier = tool_modifier_of(&*host, tool.as_ref());
+        let reading = reading(
+            &*host,
+            soil,
+            seed,
+            saved.growth,
+            tool_modifier,
+            is_waxed_pot(&block),
+        );
         if reading.ready && !is_hopper_pot(&block) {
             harvest(host, pos, reading.crop?);
             return Some(InteractionResult::Success);
         }
         let held = click.stack?;
-        if held.item().id(&*host) != BONE_MEAL {
-            return None;
+        let held_id = held.item().id(&*host);
+        if held_id == BONE_MEAL {
+            let amount = bone_meal_amount(host, level);
+            let next = bone_meal_step(saved.growth, reading.required, amount)?;
+            let applied = apply_bone_meal(host, level, click, next);
+            return applied.then_some(InteractionResult::Success);
         }
-        let amount = bone_meal_amount(host, level);
-        let next = bone_meal_step(saved.growth, reading.required, amount)?;
-        apply_bone_meal(host, level, click, next).then_some(InteractionResult::Success)
+        // A pot interaction comes after the fertilizer and before the menu
+        // (`BotanyPotBlock.useItemOn`): the held item and the soil in slot 0 name
+        // a carried recipe (hoe -> farmland, shovel -> path, buckets ->
+        // stone/obsidian).
+        let soil = entity_slot_stack(&*host, &entity, SOIL_SLOT)?;
+        let soil_id = soil.item().id(&*host);
+        let held_in_tag = |tag: &str| item_in_tag(&*host, held.item(), tag);
+        let soil_in_tag = |tag: &str| item_in_tag(&*host, soil.item(), tag);
+        let rule = pot_interaction(&held_id, &held_in_tag, &soil_id, &soil_in_tag)?;
+        let applied = apply_interaction(host, level, click, &entity, rule);
+        applied.then_some(InteractionResult::Success)
     }
 
     /// The empty-hand click: a ready **basic** pot harvests, everything else is the
@@ -356,16 +947,65 @@ impl BlockPart for PotClick {
         let pos = event.click.pos;
         let level = host.level(host.dimension())?;
         let block = block_at(&*host, level, pos);
+        // A waxed pot's `useItemOn` is skipped wholesale upstream: no harvest,
+        // no fertilizer — the template's use (the menu) is the whole answer.
+        if is_waxed_pot(&block) {
+            return None;
+        }
         let entity = host.block_entity(level, pos)?;
         let saved = read(&entity.data(&*host)?);
         let soil = entity_slot_key(&*host, &entity, SOIL_SLOT);
         let seed = entity_slot_key(&*host, &entity, SEED_SLOT);
-        let reading = reading(&*host, soil, seed, saved.growth);
+        let tool = entity_slot_stack(&*host, &entity, TOOL_SLOT);
+        let tool_modifier = tool_modifier_of(&*host, tool.as_ref());
+        let reading = reading(
+            &*host,
+            soil,
+            seed,
+            saved.growth,
+            tool_modifier,
+            is_waxed_pot(&block),
+        );
         if !reading.ready || is_hopper_pot(&block) {
             return None;
         }
         harvest(host, pos, reading.crop?);
         Some(InteractionResult::Success)
+    }
+}
+
+/// The pot's comparator answer: `BlockBehaviour.hasAnalogOutputSignal` and
+/// `getAnalogOutputSignal`, read from the strength its tick mirrored.
+pub(crate) struct PotSignal;
+
+#[mod_api::horizon_part]
+impl BlockPart for PotSignal {
+    /// Every botany pot answers a comparator (`BotanyPotBlock.hasAnalogOutputSignal`
+    /// is the block entity's own `comparatorLevel`, a pot always has one).
+    fn has_analog_output(
+        &self,
+        level: &dyn mod_api::LevelHost,
+        event: &mut mod_api::HasAnalogOutputEvent,
+    ) {
+        if level.state_block(event.state).is_some_and(is_pot) {
+            event.output = true;
+        }
+    }
+
+    /// The mirrored strength: 15 at ready, `ceil(14 * growth / required)` otherwise
+    /// (0 with no crop), as `BotanyPotBlock.getAnalogOutputSignal` returns
+    /// `comparatorLevel`.
+    fn analog_output(
+        &self,
+        level: &dyn mod_api::LevelHost,
+        event: &mut mod_api::AnalogOutputEvent,
+    ) {
+        if level.state_block(event.state).is_some_and(is_pot) {
+            event.output = signal_at(
+                event.dimension.key().id(),
+                [event.pos.x, event.pos.y, event.pos.z],
+            );
+        }
     }
 }
 
@@ -423,7 +1063,19 @@ impl BlockEntityPart for PotEntity {
             state.bone_meal = 0;
         }
         state.bone_meal = state.bone_meal.saturating_sub(1);
-        let reading = reading(&*host, soil, seed, state.growth);
+        let tool = event.entity.items.get(TOOL_SLOT).and_then(Option::as_ref);
+        let tool_modifier = tool_modifier_of(&*host, tool);
+        let waxed = is_waxed_pot(&block);
+        if waxed {
+            // A waxed pot's tick does nothing but hold its growth at nothing
+            // (`BotanyPotBlockEntity.tickPot`'s waxed branch). Upstream pins
+            // the counter at Float.MAX_VALUE for its fully-grown renderer,
+            // which this port does not draw (the crop-renderer gap); the
+            // soil/seed snapshot above still syncs so the readout names them.
+            state.growth = 0;
+            state.bone_meal = 0;
+        }
+        let reading = reading(&*host, soil, seed, state.growth, tool_modifier, waxed);
         if reading.grows {
             let mut growth = Growth::from_ticks(state.growth);
             growth.tick(reading.required);
@@ -438,12 +1090,26 @@ impl BlockEntityPart for PotEntity {
         {
             let drops = roll_drops(host, pos, crop);
             items_changed |= insert_drops(host, &mut event.entity.items, drops, pos);
+            items_changed |= damage_tool(&*host, &mut event.entity.items);
             state.growth = 0;
             state.bone_meal = 0;
         }
         // A hopper pot's storage slots are pushed into the block below every tick.
         if hopper && let Some(level) = level {
             items_changed |= export_below(host, level, pos, &mut event.entity.items);
+        }
+        // The comparator answer is mirrored for the block's `analog_output` part
+        // (which cannot read the entity) and wakes the comparators beside it when
+        // it changes. It is published even when nothing else changed.
+        let signal_ready =
+            reading.grows && Growth::from_ticks(state.growth).is_ready(reading.required);
+        if let Some(level) = level {
+            publish_signal(
+                host,
+                level,
+                pos,
+                crate::runtime::comparator_signal(state.growth, reading.required, signal_ready),
+            );
         }
         let data = vec![int_of(state.growth), int_of(reading.required)];
         let data_changed = event.entity.data != data;
@@ -533,17 +1199,119 @@ fn apply_bone_meal(
     .is_ok()
 }
 
-/// The stacks one harvest yields: the mature crop's loot table rolled once per
-/// yield roll, plus the crop block's own item when the roll did not give it
-/// (`BlockStateDrops`).
+/// The single-item stack of an item id, if the item registry knows it.
+fn item_stack(host: &dyn Host, id: &str) -> Option<ItemStack> {
+    let id = Identifier::parse(id).ok()?;
+    host.item_key(&id).map(ItemStack::of)
+}
+
+/// Apply one pot interaction: the soil slot becomes the rule's new soil, the
+/// held stack takes one durability (or leaves the hand), and the old soil's
+/// crafting remainder and the rule's extra drops pop at the pot.
+///
+/// The pot and hand writes are one transaction, so a refused write changes
+/// neither; the drops follow the commit, as `Block.popResource` does upstream.
+fn apply_interaction(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    click: &BlockClick<'_>,
+    entity: &BlockEntityRef,
+    rule: &PotInteraction,
+) -> bool {
+    let Some(held) = click.stack else {
+        return false;
+    };
+    let Some(soil) = entity_slot_stack(&*host, entity, SOIL_SLOT) else {
+        return false;
+    };
+    let Some(new_soil) = item_stack(&*host, rule.new_soil) else {
+        return false;
+    };
+    let hand = ItemPlace::PlayerHand {
+        player: click.player,
+        hand: click.hand,
+    };
+    let mut extra = Vec::new();
+    for &id in rule.extra_drops {
+        extra.extend(item_stack(&*host, id));
+    }
+    let done = host.transaction(|host, tx| {
+        entity
+            .set_item_slot(host, tx, SOIL_SLOT as u32, Some(new_soil.clone()))
+            .map_err(|_| ())?;
+        match rule.held_use {
+            HeldUse::Damage => damage_hand(host, tx, click.player, &hand, held)?,
+            HeldUse::Consume => {
+                let resource = ItemResource::of(held);
+                if hand.extract(host, tx, &resource, 1) != 1 {
+                    return Err(());
+                }
+            }
+            HeldUse::Keep => {}
+        }
+        Ok(())
+    });
+    if done.is_err() {
+        return false;
+    }
+    if let Some(remainder) = host.item_crafting_remainder(&soil) {
+        let _ = level.pop_resource(host, click.pos, remainder);
+    }
+    for drop in extra {
+        let _ = level.pop_resource(host, click.pos, drop);
+    }
+    true
+}
+
+/// One pot interaction's wear on the held stack (`ItemStack.hurtAndBreak(1)`):
+/// a creative hand takes none, an undamageable stack takes none, and a stack at
+/// its durability leaves the hand. The write joins the caller's transaction.
+fn damage_hand(
+    host: &mut dyn ServerHost,
+    tx: &mod_api::Transaction,
+    player: u128,
+    hand: &ItemPlace,
+    stack: &ItemStack,
+) -> Result<(), ()> {
+    let player = host.player(player);
+    let creative = player.and_then(|player| player.has_infinite_materials(&*host));
+    if creative == Some(true) {
+        return Ok(());
+    }
+    let max_damage = max_damage_of(&*host, stack);
+    match tool_damage_step(stack.damage(), max_damage) {
+        ToolDamage::Unchanged => Ok(()),
+        ToolDamage::Broken => {
+            let resource = ItemResource::of(stack);
+            if hand.extract(host, tx, &resource, 1) == 1 {
+                Ok(())
+            } else {
+                Err(())
+            }
+        }
+        ToolDamage::Damaged(next) => {
+            if hand.edit(host, tx, |stack| stack.set_damage(next)) {
+                Ok(())
+            } else {
+                Err(())
+            }
+        }
+    }
+}
+
+/// The stacks one harvest yields: the harvest table rolled once per yield roll,
+/// plus, for a crop without a `drops` override, the crop block's own item when
+/// the roll did not give it (`BlockStateDrops`).
 ///
 /// Recorded gap: the SDK's `LevelRef::roll_loot` gives a loot context with the
 /// origin, the tool and the entity but **no block state**, so a 26.3 table whose
 /// pool is gated on `match_block {state: {age: "7"}}` (every vanilla crop's
-/// produce) cannot see the mature state. The port therefore adds the crop block's
-/// own item once per roll unless the roll already gave it, which is the produce
-/// the state condition would have allowed; the table still supplies the seed
-/// pools, and the count of seeds is the table's own roll.
+/// produce) cannot see the mature state. For a crop without a `drops` override
+/// the port therefore adds the crop block's own item once per roll unless the
+/// roll already gave it, which is the produce the state condition would have
+/// allowed; the table still supplies the seed pools, and the count of seeds is
+/// the table's own roll. A crop that names its table (`BasicCrop.drops`) rolls
+/// exactly that table: it is complete as written, so nothing is topped up.
 fn roll_drops(host: &mut dyn ServerHost, pos: [i32; 3], crop: &'static Crop) -> Vec<ItemStack> {
     let Some(level) = host.level(host.dimension()) else {
         return Vec::new();
@@ -552,8 +1320,12 @@ fn roll_drops(host: &mut dyn ServerHost, pos: [i32; 3], crop: &'static Crop) -> 
         .with_random(host, |random| random.next_float())
         .unwrap_or(0.0);
     let rolls = roll_count(total_yield(crop, 0.0, 0.0), roll);
-    let table = loot_table_of(crop.block);
-    let produce = produce_item(&*host, crop);
+    let table = harvest_table(crop);
+    let produce = if tops_up_produce(crop) {
+        produce_item(&*host, crop)
+    } else {
+        None
+    };
     let origin = [
         f64::from(pos[0]) + 0.5,
         f64::from(pos[1]),
@@ -695,15 +1467,6 @@ fn export_below(
     changed
 }
 
-/// A block's loot table id: `minecraft:wheat` -> `minecraft:blocks/wheat`
-/// (`LootTable` ids are `<namespace>:blocks/<path>`).
-fn loot_table_of(block: &str) -> String {
-    match block.split_once(':') {
-        Some((namespace, path)) => format!("{namespace}:blocks/{path}"),
-        None => format!("minecraft:blocks/{block}"),
-    }
-}
-
 /// The item a crop's mature break yields, as the compiled table names it.
 ///
 /// Recorded gap: the SDK's `LevelRef::roll_loot` gives a loot context with the
@@ -785,7 +1548,16 @@ pub(crate) fn info_line(host: &mut dyn ServerHost, pos: [i32; 3]) -> String {
     let saved = read(&saved);
     let soil = entity_slot_key(&*host, &entity, SOIL_SLOT);
     let seed = entity_slot_key(&*host, &entity, SEED_SLOT);
-    let reading = reading(&*host, soil, seed, saved.growth);
+    let tool = entity_slot_stack(&*host, &entity, TOOL_SLOT);
+    let tool_modifier = tool_modifier_of(&*host, tool.as_ref());
+    let reading = reading(
+        &*host,
+        soil,
+        seed,
+        saved.growth,
+        tool_modifier,
+        is_waxed_pot(&block),
+    );
     Sight {
         block,
         growth: saved.growth,
@@ -853,10 +1625,14 @@ mod tests {
     fn the_hopper_menu_is_upstream_s_fifteen_slot_panel() {
         let screen = hopper_menu();
         assert_eq!([screen.width, screen.height], [176.0, 166.0]);
-        let mut want = vec![Some([44.0, 48.0]), Some([44.0, 22.0]), Some([18.0, 35.0])];
+        let mut want = vec![
+            Some(slot(44.0, 48.0)),
+            Some(slot(44.0, 22.0)),
+            Some(slot(18.0, 35.0)),
+        ];
         for y in HOPPER_ROWS {
             for x in HOPPER_COLUMNS {
-                want.push(Some([x, y]));
+                want.push(Some(slot(x, y)));
             }
         }
         assert_eq!(
@@ -869,8 +1645,296 @@ mod tests {
     }
 
     #[test]
+    fn the_waxed_pot_is_the_terracotta_waxed_pot_on_the_basic_panel() {
+        assert_eq!(WAXED_POT, "botanypots:terracotta_waxed_botany_pot");
+        assert!(is_waxed_pot(WAXED_POT));
+        assert_eq!(
+            menu_for(WAXED_POT).slots,
+            menu().slots,
+            "a waxed pot opens the two-slot basic panel, like upstream's menu"
+        );
+    }
+
+    #[test]
+    fn sixteen_coloured_pots_are_basic_pots_on_the_shared_type() {
+        let pots: Vec<String> = coloured_pots().collect();
+        assert_eq!(pots.len(), 16, "one basic pot per dye colour");
+        assert_eq!(pots[0], "botanypots:white_terracotta_botany_pot");
+        assert_eq!(pots[15], "botanypots:black_terracotta_botany_pot");
+        let mut unique = pots.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), pots.len(), "no colour repeats");
+        for pot in &pots {
+            assert!(is_pot(pot), "{pot} is a botany pot");
+            assert!(!is_hopper_pot(pot), "{pot} is not a hopper pot");
+            assert!(!is_waxed_pot(pot), "{pot} is not a waxed pot");
+            assert_eq!(
+                menu_for(pot).slots,
+                menu().slots,
+                "{pot} opens the two-slot basic panel"
+            );
+        }
+    }
+
+    #[test]
+    fn sixteen_glazed_pots_are_basic_pots_on_the_shared_type() {
+        let pots: Vec<String> = glazed_pots().collect();
+        assert_eq!(pots.len(), 16, "one basic pot per dye colour");
+        assert_eq!(pots[0], "botanypots:white_glazed_terracotta_botany_pot");
+        assert_eq!(pots[15], "botanypots:black_glazed_terracotta_botany_pot");
+        let mut unique = pots.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), pots.len(), "no colour repeats");
+        for pot in &pots {
+            assert!(is_pot(pot), "{pot} is a botany pot");
+            assert!(!is_hopper_pot(pot), "{pot} is not a hopper pot");
+            assert!(!is_waxed_pot(pot), "{pot} is not a waxed pot");
+            assert_eq!(
+                menu_for(pot).slots,
+                menu().slots,
+                "{pot} opens the two-slot basic panel"
+            );
+        }
+    }
+
+    #[test]
+    fn sixteen_concrete_pots_are_basic_pots_on_the_shared_type() {
+        let pots: Vec<String> = concrete_pots().collect();
+        assert_eq!(pots.len(), 16, "one basic pot per dye colour");
+        assert_eq!(pots[0], "botanypots:white_concrete_botany_pot");
+        assert_eq!(pots[15], "botanypots:black_concrete_botany_pot");
+        let mut unique = pots.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), pots.len(), "no colour repeats");
+        for pot in &pots {
+            assert!(is_pot(pot), "{pot} is a botany pot");
+            assert!(!is_hopper_pot(pot), "{pot} is not a hopper pot");
+            assert!(!is_waxed_pot(pot), "{pot} is not a waxed pot");
+            assert_eq!(
+                menu_for(pot).slots,
+                menu().slots,
+                "{pot} opens the two-slot basic panel"
+            );
+        }
+    }
+
+    #[test]
+    fn sixteen_glazed_hopper_pots_are_hopper_pots_on_the_shared_type() {
+        let pots: Vec<String> = glazed_hopper_pots().collect();
+        assert_eq!(pots.len(), 16, "one hopper pot per dye colour");
+        assert_eq!(
+            pots[0],
+            "botanypots:white_glazed_terracotta_hopper_botany_pot"
+        );
+        assert_eq!(
+            pots[15],
+            "botanypots:black_glazed_terracotta_hopper_botany_pot"
+        );
+        let mut unique = pots.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), pots.len(), "no colour repeats");
+        for pot in &pots {
+            assert!(is_pot(pot), "{pot} is a botany pot");
+            assert!(is_hopper_pot(pot), "{pot} is a hopper pot");
+            assert!(!is_waxed_pot(pot), "{pot} is not a waxed pot");
+            assert_eq!(
+                menu_for(pot).slots,
+                hopper_menu().slots,
+                "{pot} opens the fifteen-slot hopper panel"
+            );
+        }
+    }
+
+    #[test]
+    fn sixteen_concrete_hopper_pots_are_hopper_pots_on_the_shared_type() {
+        let pots: Vec<String> = concrete_hopper_pots().collect();
+        assert_eq!(pots.len(), 16, "one hopper pot per dye colour");
+        assert_eq!(pots[0], "botanypots:white_concrete_hopper_botany_pot");
+        assert_eq!(pots[15], "botanypots:black_concrete_hopper_botany_pot");
+        let mut unique = pots.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), pots.len(), "no colour repeats");
+        for pot in &pots {
+            assert!(is_pot(pot), "{pot} is a botany pot");
+            assert!(is_hopper_pot(pot), "{pot} is a hopper pot");
+            assert!(!is_waxed_pot(pot), "{pot} is not a waxed pot");
+            assert_eq!(
+                menu_for(pot).slots,
+                hopper_menu().slots,
+                "{pot} opens the fifteen-slot hopper panel"
+            );
+        }
+    }
+
+    #[test]
+    fn sixteen_concrete_waxed_pots_are_waxed_pots_on_the_shared_type() {
+        let pots: Vec<String> = concrete_waxed_pots().collect();
+        assert_eq!(pots.len(), 16, "one waxed pot per dye colour");
+        assert_eq!(pots[0], "botanypots:white_concrete_waxed_botany_pot");
+        assert_eq!(pots[15], "botanypots:black_concrete_waxed_botany_pot");
+        let mut unique = pots.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), pots.len(), "no colour repeats");
+        for pot in &pots {
+            assert!(is_pot(pot), "{pot} is a botany pot");
+            assert!(!is_hopper_pot(pot), "{pot} is not a hopper pot");
+            assert!(is_waxed_pot(pot), "{pot} is a waxed pot");
+            assert_eq!(
+                menu_for(pot).slots,
+                menu().slots,
+                "{pot} opens the two-slot basic panel"
+            );
+        }
+    }
+
+    #[test]
+    fn sixteen_coloured_hopper_pots_are_hopper_pots_on_the_shared_type() {
+        let pots: Vec<String> = coloured_hopper_pots().collect();
+        assert_eq!(pots.len(), 16, "one hopper pot per dye colour");
+        assert_eq!(pots[0], "botanypots:white_terracotta_hopper_botany_pot");
+        assert_eq!(pots[15], "botanypots:black_terracotta_hopper_botany_pot");
+        let mut unique = pots.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), pots.len(), "no colour repeats");
+        for pot in &pots {
+            assert!(is_pot(pot), "{pot} is a botany pot");
+            assert!(is_hopper_pot(pot), "{pot} is a hopper pot");
+            assert!(!is_waxed_pot(pot), "{pot} is not a waxed pot");
+            assert_eq!(
+                menu_for(pot).slots,
+                hopper_menu().slots,
+                "{pot} opens the fifteen-slot hopper panel"
+            );
+        }
+    }
+
+    #[test]
+    fn sixteen_coloured_waxed_pots_are_waxed_pots_on_the_shared_type() {
+        let pots: Vec<String> = coloured_waxed_pots().collect();
+        assert_eq!(pots.len(), 16, "one waxed pot per dye colour");
+        assert_eq!(pots[0], "botanypots:white_terracotta_waxed_botany_pot");
+        assert_eq!(pots[15], "botanypots:black_terracotta_waxed_botany_pot");
+        let mut unique = pots.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), pots.len(), "no colour repeats");
+        for pot in &pots {
+            assert!(is_pot(pot), "{pot} is a botany pot");
+            assert!(!is_hopper_pot(pot), "{pot} is not a hopper pot");
+            assert!(is_waxed_pot(pot), "{pot} is a waxed pot");
+            assert_eq!(
+                menu_for(pot).slots,
+                menu().slots,
+                "{pot} opens the two-slot basic panel"
+            );
+        }
+    }
+
+    #[test]
+    fn sixteen_glazed_waxed_pots_are_waxed_pots_on_the_shared_type() {
+        let pots: Vec<String> = glazed_waxed_pots().collect();
+        assert_eq!(pots.len(), 16, "one waxed pot per dye colour");
+        assert_eq!(
+            pots[0],
+            "botanypots:white_glazed_terracotta_waxed_botany_pot"
+        );
+        assert_eq!(
+            pots[15],
+            "botanypots:black_glazed_terracotta_waxed_botany_pot"
+        );
+        let mut unique = pots.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), pots.len(), "no colour repeats");
+        for pot in &pots {
+            assert!(is_pot(pot), "{pot} is a botany pot");
+            assert!(!is_hopper_pot(pot), "{pot} is not a hopper pot");
+            assert!(is_waxed_pot(pot), "{pot} is a waxed pot");
+            assert_eq!(
+                menu_for(pot).slots,
+                menu().slots,
+                "{pot} opens the two-slot basic panel"
+            );
+        }
+    }
+
+    #[test]
+    fn twelve_brick_pots_are_basic_pots_on_the_shared_type() {
+        let pots: Vec<String> = brick_pots().collect();
+        assert_eq!(pots.len(), 12, "one basic pot per brick material");
+        assert_eq!(pots[0], "botanypots:bricks_botany_pot");
+        assert_eq!(pots[11], "botanypots:tuff_bricks_botany_pot");
+        let mut unique = pots.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), pots.len(), "no material repeats");
+        for pot in &pots {
+            assert!(is_pot(pot), "{pot} is a botany pot");
+            assert!(!is_hopper_pot(pot), "{pot} is not a hopper pot");
+            assert!(!is_waxed_pot(pot), "{pot} is not a waxed pot");
+            assert_eq!(
+                menu_for(pot).slots,
+                menu().slots,
+                "{pot} opens the two-slot basic panel"
+            );
+        }
+    }
+
+    #[test]
+    fn twelve_brick_hopper_pots_are_hopper_pots_on_the_shared_type() {
+        let pots: Vec<String> = brick_hopper_pots().collect();
+        assert_eq!(pots.len(), 12, "one hopper pot per brick material");
+        assert_eq!(pots[0], "botanypots:bricks_hopper_botany_pot");
+        assert_eq!(pots[11], "botanypots:tuff_bricks_hopper_botany_pot");
+        let mut unique = pots.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), pots.len(), "no material repeats");
+        for pot in &pots {
+            assert!(is_pot(pot), "{pot} is a botany pot");
+            assert!(is_hopper_pot(pot), "{pot} is a hopper pot");
+            assert!(!is_waxed_pot(pot), "{pot} is not a waxed pot");
+            assert_eq!(
+                menu_for(pot).slots,
+                hopper_menu().slots,
+                "{pot} opens the fifteen-slot hopper panel"
+            );
+        }
+    }
+
+    #[test]
+    fn twelve_brick_waxed_pots_are_waxed_pots_on_the_shared_type() {
+        let pots: Vec<String> = brick_waxed_pots().collect();
+        assert_eq!(pots.len(), 12, "one waxed pot per brick material");
+        assert_eq!(pots[0], "botanypots:bricks_waxed_botany_pot");
+        assert_eq!(pots[11], "botanypots:tuff_bricks_waxed_botany_pot");
+        let mut unique = pots.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), pots.len(), "no material repeats");
+        for pot in &pots {
+            assert!(is_pot(pot), "{pot} is a botany pot");
+            assert!(!is_hopper_pot(pot), "{pot} is not a hopper pot");
+            assert!(is_waxed_pot(pot), "{pot} is a waxed pot");
+            assert_eq!(
+                menu_for(pot).slots,
+                menu().slots,
+                "{pot} opens the two-slot basic panel"
+            );
+        }
+    }
+
+    #[test]
     fn the_menu_is_chosen_by_the_pot_block() {
         assert_eq!(menu_for(POT).slots.len(), BASIC_SLOT_COUNT);
+        assert_eq!(menu_for(WAXED_POT).slots.len(), BASIC_SLOT_COUNT);
         assert_eq!(menu_for(HOPPER_POT).slots.len(), SLOT_COUNT);
         assert_eq!(
             menu_for(HOPPER_POT).slots,
@@ -885,7 +1949,7 @@ mod tests {
         assert_eq!([screen.width, screen.height], [176.0, 166.0]);
         assert_eq!(
             screen.slots,
-            vec![Some([80.0, 48.0]), Some([80.0, 22.0])],
+            vec![Some(slot(80.0, 48.0)), Some(slot(80.0, 22.0))],
             "BotanyPotMenu's soil and seed slots"
         );
         assert_eq!([screen.inventory_x, screen.inventory_y], [8.0, 84.0]);
@@ -924,16 +1988,6 @@ mod tests {
             Some(&Tag::String("".into())),
             "the 0.1.0 shape: an empty string, not a removed key"
         );
-    }
-
-    #[test]
-    fn a_crop_rolls_its_own_block_loot_table() {
-        assert_eq!(loot_table_of("minecraft:wheat"), "minecraft:blocks/wheat");
-        assert_eq!(
-            loot_table_of("minecraft:beetroots"),
-            "minecraft:blocks/beetroots"
-        );
-        assert_eq!(loot_table_of("wheat"), "minecraft:blocks/wheat");
     }
 
     #[test]
@@ -984,5 +2038,47 @@ mod tests {
         assert!(!info_permitted(1), "a moderator");
         assert!(info_permitted(INFO_LEVEL), "a gamemaster");
         assert!(info_permitted(4), "the console");
+    }
+
+    #[test]
+    fn the_comparator_mirror_reads_back_and_reports_only_changes() {
+        clear_signal_cache();
+        let pos = [1, 2, 3];
+        assert_eq!(
+            signal_at("minecraft:overworld", pos),
+            0,
+            "nothing published yet"
+        );
+        assert!(
+            mirror_signal("minecraft:overworld", pos, 7),
+            "first publish changes"
+        );
+        assert_eq!(signal_at("minecraft:overworld", pos), 7);
+        assert!(
+            !mirror_signal("minecraft:overworld", pos, 7),
+            "an equal value does not change, so an idle pot wakes nobody"
+        );
+        assert!(
+            mirror_signal("minecraft:overworld", pos, 3),
+            "a new value changes"
+        );
+        assert_eq!(signal_at("minecraft:overworld", pos), 3);
+        assert_eq!(
+            signal_at("minecraft:overworld", [1, 2, 4]),
+            0,
+            "keyed by position"
+        );
+        assert_eq!(signal_at("minecraft:the_end", pos), 0, "keyed by level");
+        assert!(
+            mirror_signal("minecraft:overworld", pos, 99),
+            "out-of-range strengths are clamped, so this is a change from 3"
+        );
+        assert_eq!(signal_at("minecraft:overworld", pos), 15);
+        clear_signal_cache();
+        assert_eq!(
+            signal_at("minecraft:overworld", pos),
+            0,
+            "cleared with the world"
+        );
     }
 }

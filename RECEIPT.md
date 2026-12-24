@@ -1,15 +1,15 @@
-# Package receipt — botanypots 0.2.3
+# Package receipt — botanypots 0.2.43
 
 | field | value |
 |---|---|
-| version | `0.2.3` |
+| version | `0.2.43` |
 | file | `botanypots.hmod` |
-| bytes | 62,518 |
-| sha256 | `df7ee8b49f744122cb70a3f00b8c82e373fe89dad19eecb7614fb5cf76c9abb8` |
+| bytes | 553,408 |
+| sha256 | `4aed4d4c9a20e4054cb72db0ae0067bfdfb50b31c47c660e94fa57056432f1e7` |
 | source | this tag — the tree here is the source that produced the archive |
 | game | 26.3 |
-| horizon | `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` |
-| horizon-mixins | `e59da9094f0c2fdda6c627fe9eff22dec6a906f0` |
+| horizon | `ee172b7b26ebc080a62d0914363e5e3c4de68c84` |
+| horizon-mixins | `4b21053b491513f3991272cca1898e39889de06c` |
 
 ## Verification of these exact bytes
 
