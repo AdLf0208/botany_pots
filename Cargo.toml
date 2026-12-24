@@ -5,10 +5,10 @@
 #
 # Cargo's name and version are not the mod's identity: horizon-mod.toml is.
 name = "botanypots"
-version = "0.2.3"
+version = "0.2.43"
 edition = "2024"
 license = "LGPL-2.1-only"
-description = "Botany Pots for Horizon: the botany pot and the hopper botany pot (slice 2)"
+description = "Botany Pots for Horizon: all 183 pot variants of the jar on one shared pot type"
 publish = false
 
 [lib]
